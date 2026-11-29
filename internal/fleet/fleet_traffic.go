@@ -3,6 +3,8 @@ package fleet
 import (
 	"net/http"
 	"time"
+
+	"github.com/Real-kia/payesh/internal/monitoring"
 )
 
 func (a *API) fleetTraffic(w http.ResponseWriter, r *http.Request) {
@@ -22,12 +24,12 @@ func (a *API) fleetTraffic(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/settings/fleet-traffic":
 		switch r.Method {
 		case http.MethodGet:
-			enabled, err := a.store.FleetTrafficEnabled(ctx)
+			settings, err := a.fleetTrafficSettings(r)
 			if err != nil {
 				writeFleetError(w, 503, "traffic_unavailable", "fleet traffic settings could not be loaded", true)
 				return
 			}
-			writeStorageJSON(w, 200, map[string]bool{"enabled": enabled})
+			writeStorageJSON(w, 200, settings)
 			return
 		case http.MethodPut:
 			principal, ok := a.sessions.Authenticate(r)
@@ -36,22 +38,58 @@ func (a *API) fleetTraffic(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var request struct {
-				Enabled *bool `json:"enabled"`
+				Enabled     *bool `json:"enabled"`
+				FineSeconds *int  `json:"fine_seconds"`
 			}
 			if !decode(w, r, &request) {
 				return
 			}
-			if request.Enabled == nil {
-				writeFleetError(w, 400, "invalid_settings", "enabled is required", false)
+			if request.Enabled == nil && request.FineSeconds == nil {
+				writeFleetError(w, 400, "invalid_settings", "enabled or fine_seconds is required", false)
 				return
 			}
-			if err := a.store.SetFleetTrafficEnabled(ctx, *request.Enabled, now); err != nil {
-				writeFleetError(w, 503, "traffic_unavailable", "fleet traffic settings could not be saved", true)
+			if request.FineSeconds != nil && !monitoring.ValidFleetFineSeconds(*request.FineSeconds) {
+				writeFleetError(w, 400, "invalid_settings", "fine_seconds must be 60 or 300", false)
 				return
 			}
-			writeStorageJSON(w, 200, map[string]bool{"enabled": *request.Enabled})
+			if request.Enabled != nil {
+				if err := a.store.SetFleetTrafficEnabled(ctx, *request.Enabled, now); err != nil {
+					writeFleetError(w, 503, "traffic_unavailable", "fleet traffic settings could not be saved", true)
+					return
+				}
+			}
+			if request.FineSeconds != nil {
+				if enabled, err := a.store.FleetTrafficEnabled(ctx); err != nil || !enabled {
+					writeFleetError(w, 409, "recording_off", "turn on fleet traffic history before changing its detail", false)
+					return
+				}
+				if err := a.store.SetFleetTrafficFineSeconds(ctx, *request.FineSeconds); err != nil {
+					writeFleetError(w, 503, "traffic_unavailable", "fleet traffic settings could not be saved", true)
+					return
+				}
+			}
+			settings, err := a.fleetTrafficSettings(r)
+			if err != nil {
+				writeFleetError(w, 503, "traffic_unavailable", "fleet traffic settings could not be loaded", true)
+				return
+			}
+			writeStorageJSON(w, 200, settings)
 			return
 		}
 	}
 	writeFleetError(w, 405, "method_not_allowed", "method not allowed", false)
+}
+
+type fleetTrafficSettings struct {
+	Enabled     bool `json:"enabled"`
+	FineSeconds int  `json:"fine_seconds"`
+}
+
+func (a *API) fleetTrafficSettings(r *http.Request) (fleetTrafficSettings, error) {
+	enabled, err := a.store.FleetTrafficEnabled(r.Context())
+	if err != nil {
+		return fleetTrafficSettings{}, err
+	}
+	seconds, err := a.store.FleetTrafficFineSeconds(r.Context())
+	return fleetTrafficSettings{Enabled: enabled, FineSeconds: seconds}, err
 }

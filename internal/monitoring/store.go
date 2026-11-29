@@ -76,9 +76,11 @@ var memoryStoreID uint64
 
 type StoreOptions struct {
 	// LocalServerID protects this installation from deletion regardless of role.
-	LocalServerID contracts.ServerID
-	MaxBytes      int64
-	ManagedPaths  []string
+	LocalServerID       contracts.ServerID
+	MaxBytes            int64
+	ManagedPaths        []string
+	MaxOpenJoinCommands int
+	MaxOpenJoinLinks    int
 }
 
 type Store struct {
@@ -87,12 +89,14 @@ type Store struct {
 	// reader is a small pool of query-only connections for dashboard and API
 	// reads. WAL lets them run while db (the single writer) is ingesting, so
 	// open browser tabs never queue behind node writes. In-memory stores use db.
-	reader       *sql.DB
-	path         string
-	maxBytes     int64
-	managedPaths []string
-	observerMu   sync.RWMutex
-	observer     func(context.Context, []contracts.MetricSample) error
+	reader              *sql.DB
+	path                string
+	maxBytes            int64
+	managedPaths        []string
+	maxOpenJoinCommands int
+	maxOpenJoinLinks    int
+	observerMu          sync.RWMutex
+	observer            func(context.Context, []contracts.MetricSample) error
 	// stateRefreshedAt throttles RefreshServerStatesForRead (unix nanoseconds).
 	stateRefreshedAt atomic.Int64
 	// deleting holds servers whose history is still being purged in the
@@ -710,7 +714,7 @@ func OpenStore(ctx context.Context, path string, options StoreOptions) (*Store, 
 			managedPaths = append(managedPaths, backupDirectory)
 		}
 	}
-	store := &Store{localServerID: options.LocalServerID, db: db, path: storePath, maxBytes: options.MaxBytes, managedPaths: managedPaths}
+	store := &Store{localServerID: options.LocalServerID, db: db, path: storePath, maxBytes: options.MaxBytes, managedPaths: managedPaths, maxOpenJoinCommands: options.MaxOpenJoinCommands, maxOpenJoinLinks: options.MaxOpenJoinLinks}
 	if err := store.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1374,6 +1378,10 @@ func (s *Store) withDeletionPolicy(server contracts.Server) contracts.Server {
 // DeleteServer permanently removes a managed server and its cascade-owned data.
 // The current installation remains protected even when its heartbeat is stale.
 func (s *Store) DeleteServer(ctx context.Context, serverID contracts.ServerID, expectedRevision uint64) error {
+	return s.DeleteServerWithIdentity(ctx, serverID, expectedRevision, nil)
+}
+
+func (s *Store) DeleteServerWithIdentity(ctx context.Context, serverID contracts.ServerID, expectedRevision uint64, identity []byte) error {
 	server, found, err := s.GetServer(ctx, serverID)
 	if err != nil {
 		return err
@@ -1384,7 +1392,12 @@ func (s *Store) DeleteServer(ctx context.Context, serverID contracts.ServerID, e
 	if !server.CanDelete {
 		return errors.New("server_role_not_deletable")
 	}
-	result, err := s.db.ExecContext(ctx, `DELETE FROM servers WHERE id=? AND configuration_revision=? AND `+deletionPredicate, string(serverID), strconv.FormatUint(expectedRevision, 10), string(s.localServerID), string(s.localServerID))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `DELETE FROM servers WHERE id=? AND configuration_revision=? AND `+deletionPredicate, string(serverID), strconv.FormatUint(expectedRevision, 10), string(s.localServerID), string(s.localServerID))
 	if err != nil {
 		return err
 	}
@@ -1392,10 +1405,13 @@ func (s *Store) DeleteServer(ctx context.Context, serverID contracts.ServerID, e
 	if err != nil {
 		return err
 	}
-	if changed == 1 {
-		return nil
+	if changed != 1 {
+		return errors.New("configuration_revision_conflict")
 	}
-	return errors.New("configuration_revision_conflict")
+	if err := cancelDeletedServerEnrollments(ctx, tx, serverID, identity); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type serverCursor struct {

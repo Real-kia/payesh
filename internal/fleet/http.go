@@ -371,7 +371,7 @@ func (a *API) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if strings.HasPrefix(trimmedPath, "/api/v1/jobs/") {
+	if trimmedPath == "/api/v1/jobs" || strings.HasPrefix(trimmedPath, "/api/v1/jobs/") {
 		a.jobs.ServeHTTP(w, r)
 		return
 	}
@@ -450,19 +450,21 @@ func (a *API) deleteServer(w http.ResponseWriter, r *http.Request) {
 		writeFleetError(w, http.StatusConflict, "revision_conflict", "server changed; reload before deleting", false)
 		return
 	}
-	if a.enrollmentAuthority != nil && server.Role == "node" {
+	serverID := contracts.ServerID(id)
+	deleteServer := func(identity []byte) error {
 		stepStarted = time.Now()
-		revokeErr := a.enrollmentAuthority.RevokeServer(contracts.ServerID(id))
-		revokeTime = time.Since(stepStarted)
-		if revokeErr != nil {
-			failure = revokeErr
-			writeFleetError(w, http.StatusServiceUnavailable, "revocation_failed", "could not revoke node identity", true)
-			return
-		}
+		err := a.store.DeleteServerAsyncWithIdentity(r.Context(), serverID, request.ExpectedRevision, identity)
+		deleteTime = time.Since(stepStarted)
+		return err
 	}
-	stepStarted = time.Now()
-	err := a.store.DeleteServerAsync(r.Context(), contracts.ServerID(id), request.ExpectedRevision)
-	deleteTime = time.Since(stepStarted)
+	var err error
+	if a.enrollmentAuthority != nil {
+		stepStarted = time.Now()
+		err = a.enrollmentAuthority.RevokeServerForDeletion(serverID, deleteServer)
+		revokeTime = time.Since(stepStarted) - deleteTime
+	} else {
+		err = deleteServer(nil)
+	}
 	failure = err
 	switch {
 	case err == nil:

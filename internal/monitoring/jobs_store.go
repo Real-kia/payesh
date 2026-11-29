@@ -46,6 +46,18 @@ func (s *Store) CreateJobGroup(ctx context.Context, job contracts.Job, requestHa
 		return contracts.Job{}, false, err
 	}
 	defer tx.Rollback()
+	if job.Kind == "enrollment" {
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM servers WHERE id=?`, job.TargetServerID).Scan(&exists); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return contracts.Job{}, false, ErrEnrollmentJobInvalid
+			}
+			return contracts.Job{}, false, err
+		}
+		if s.isDeleting(string(job.TargetServerID)) {
+			return contracts.Job{}, false, ErrEnrollmentJobInvalid
+		}
+	}
 	parent, created, err := createJobTx(ctx, tx, job, requestHash, now)
 	if err != nil {
 		return contracts.Job{}, false, err
@@ -229,7 +241,7 @@ func (s *Store) ClaimEnrollmentJob(ctx context.Context, jobID string, serverID c
 	if !found {
 		return contracts.Job{}, ErrJobNotFound
 	}
-	if job.Kind != "enrollment" || job.TargetServerID != serverID || job.Revision != expectedRevision || job.State != contracts.JobQueued {
+	if job.Kind != "enrollment" || job.TargetServerID != serverID || job.Revision != expectedRevision || job.State != contracts.JobQueued || s.isDeleting(string(serverID)) {
 		return contracts.Job{}, ErrEnrollmentJobInvalid
 	}
 	if err := requireServerCommandAuthorityTx(ctx, tx, serverID); err != nil {
@@ -758,4 +770,37 @@ func (s *Store) ExpireStaleEnrollmentJobs(ctx context.Context, now time.Time) (i
 		expired++
 	}
 	return expired, nil
+}
+
+// OpenEnrollmentJobs returns jobs that can still be used or are being processed
+// by the hub. includeOrphans allows clients to reconcile outstanding jobs.
+func (s *Store) OpenEnrollmentJobs(ctx context.Context, now time.Time, includeOrphans bool) ([]contracts.Job, error) {
+	query := jobSelect + ` WHERE kind='enrollment' AND state IN ('queued','running') AND expires_at>?`
+	if !includeOrphans {
+		query += ` AND EXISTS (SELECT 1 FROM servers WHERE id=jobs.target_server_id)`
+	}
+	return s.queryJobs(ctx, query+` ORDER BY expires_at,id LIMIT ?`, FormatPersistedTime(now), MaxDurableJobs)
+}
+
+const cancelEnrollmentJobsSQL = `UPDATE jobs SET state='cancelled',cancel_requested=1,progress=100,
+	revision=CAST(CAST(revision AS INTEGER)+1 AS TEXT),updated_at=?
+	WHERE kind='enrollment' AND state IN ('queued','running','cancelling')`
+
+func cancelDeletedServerEnrollments(ctx context.Context, tx *sql.Tx, id contracts.ServerID, identity []byte) error {
+	if _, err := tx.ExecContext(ctx, cancelEnrollmentJobsSQL+` AND target_server_id=?`, FormatPersistedTime(time.Now()), id); err != nil {
+		return err
+	}
+	if identity != nil {
+		return saveIdentityState(ctx, tx, identity)
+	}
+	return nil
+}
+
+// CancelOrphanedEnrollmentJobs closes jobs left by older deletion paths.
+func (s *Store) CancelOrphanedEnrollmentJobs(ctx context.Context, now time.Time) (int64, error) {
+	result, err := s.db.ExecContext(ctx, cancelEnrollmentJobsSQL+` AND NOT EXISTS (SELECT 1 FROM servers WHERE id=jobs.target_server_id)`, FormatPersistedTime(now))
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

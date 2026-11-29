@@ -21,6 +21,8 @@
   let notificationsEnabled = $state(true);
   let relayCleanupDays = $state(30);
   let joinCommandExpiryHours = $state(24);
+  let maxOpenJoinCommands = $state(30);
+  let maxOpenJoinLinks = $state(30);
   let offlineNodeCleanupHours = $state(0);
   let busy = $state(false);
   let refreshBusy = false;
@@ -43,6 +45,8 @@
     notificationsEnabled = status.settings.notifications_enabled;
     relayCleanupDays = status.settings.relay_cleanup_days ?? 30;
     joinCommandExpiryHours = status.settings.join_command_expiry_hours ?? 24;
+    maxOpenJoinCommands = status.settings.max_open_join_commands ?? 30;
+    maxOpenJoinLinks = status.settings.max_open_join_links ?? 30;
     offlineNodeCleanupHours = status.settings.offline_node_cleanup_hours ?? 0;
   }
 
@@ -63,7 +67,7 @@
     saving = true;
     busy = true; error = ''; saved = false;
     try {
-      storageStatus = await apiClient.saveStorageSettings({ ...storageStatus.settings, max_database_bytes: Math.round(databaseLimitGB * 1000000000), sample_seconds: samplingSeconds, pressure_sample_seconds: pressureSamplingSeconds, adaptive_sampling: adaptiveSampling, notifications_enabled: notificationsEnabled, relay_cleanup_days: relayCleanupDays, join_command_expiry_hours: joinCommandExpiryHours, offline_node_cleanup_hours: offlineNodeCleanupHours });
+      storageStatus = await apiClient.saveStorageSettings({ ...storageStatus.settings, max_database_bytes: Math.round(databaseLimitGB * 1000000000), sample_seconds: samplingSeconds, pressure_sample_seconds: pressureSamplingSeconds, adaptive_sampling: adaptiveSampling, notifications_enabled: notificationsEnabled, relay_cleanup_days: relayCleanupDays, join_command_expiry_hours: joinCommandExpiryHours, max_open_join_commands: maxOpenJoinCommands, max_open_join_links: maxOpenJoinLinks, offline_node_cleanup_hours: offlineNodeCleanupHours });
       saved = true;
       onNotificationsChanged();
     } catch (err) {
@@ -122,6 +126,8 @@
       <label>Storage notifications<select bind:value={notificationsEnabled} disabled={busy || !isOwner}><option value={true}>Enabled</option><option value={false}>Disabled</option></select></label>
       <label>Remove unused relay access after (days, 0 = never)<input type="number" min="0" max="3650" step="1" required bind:value={relayCleanupDays} disabled={busy || !isOwner} /></label>
       <label>One-line command expiry (hours)<input type="number" min="1" max="720" step="1" required bind:value={joinCommandExpiryHours} disabled={busy || !isOwner} /></label>
+      <label>Maximum open join commands<input type="number" min="1" max="500" step="1" required bind:value={maxOpenJoinCommands} disabled={busy || !isOwner} /></label>
+      <label>Maximum open join links<input type="number" min="1" max="500" step="1" required bind:value={maxOpenJoinLinks} disabled={busy || !isOwner} /></label>
       <label>Delete unreachable nodes after (hours, 0 = off)
         <input type="number" min="0" max="87600" step="1" required bind:value={offlineNodeCleanupHours} disabled={busy || !isOwner} />
         <small class="muted">Permanently deletes disconnected nodes and their history after this many hours without a heartbeat. The hub and nodes awaiting their first connection are protected.</small>

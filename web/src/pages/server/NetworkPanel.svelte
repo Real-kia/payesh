@@ -77,7 +77,7 @@
 
 <article class="panel">
   <div class="panel-heading">
-    <div><h2>Download & upload bandwidth</h2><span class="muted">Mbit/s · {timezone}</span></div>
+    <div><h2>Download & upload bandwidth</h2><span class="muted">{timezone}</span></div>
     <div class="segmented" role="group" aria-label="Traffic chart time range">
       {#each [['15m', '15 min'], ['1h', '1 hour'], ['24h', '24 hours']] as [id, label] (id)}
         <button type="button" aria-pressed={range === id} onclick={() => (range = id as PreviewChartRange)}>{label}</button>

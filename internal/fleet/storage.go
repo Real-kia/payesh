@@ -25,27 +25,36 @@ func (a *API) storageSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		var request struct {
 			monitoring.StorageSettings
+			MaxOpenJoinCommands     *int `json:"max_open_join_commands"`
+			MaxOpenJoinLinks        *int `json:"max_open_join_links"`
 			OfflineNodeCleanupHours *int `json:"offline_node_cleanup_hours"`
 		}
 		if !decode(w, r, &request) {
 			return
 		}
 		settings := request.StorageSettings
+		current, _, err := a.store.StorageSettings(r.Context())
+		if err != nil {
+			writeFleetError(w, 503, "storage_unavailable", "storage settings could not be loaded", true)
+			return
+		}
+		settings.OfflineNodeCleanupHours = current.OfflineNodeCleanupHours
+		settings.MaxOpenJoinCommands = current.MaxOpenJoinCommands
+		settings.MaxOpenJoinLinks = current.MaxOpenJoinLinks
 		if request.OfflineNodeCleanupHours != nil {
 			settings.OfflineNodeCleanupHours = *request.OfflineNodeCleanupHours
-		} else {
-			current, _, err := a.store.StorageSettings(r.Context())
-			if err != nil {
-				writeFleetError(w, 503, "storage_unavailable", "storage settings could not be loaded", true)
-				return
-			}
-			settings.OfflineNodeCleanupHours = current.OfflineNodeCleanupHours
+		}
+		if request.MaxOpenJoinCommands != nil {
+			settings.MaxOpenJoinCommands = *request.MaxOpenJoinCommands
+		}
+		if request.MaxOpenJoinLinks != nil {
+			settings.MaxOpenJoinLinks = *request.MaxOpenJoinLinks
 		}
 		if err := settings.Validate(); err != nil {
 			writeFleetError(w, 400, "invalid_settings", err.Error(), false)
 			return
 		}
-		if err := a.store.SaveStorageSettings(r.Context(), settings); err != nil {
+		if err := a.store.SaveStorageSettingsWithJoinLimits(r.Context(), settings, request.MaxOpenJoinCommands, request.MaxOpenJoinLinks); err != nil {
 			if errors.Is(err, monitoring.ErrSettingsConflict) {
 				writeFleetError(w, 409, "settings_conflict", err.Error(), true)
 			} else {

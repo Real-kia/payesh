@@ -19,6 +19,11 @@ func TestDurableJobIdempotencyAndCancellationSurviveRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := contracts.Job{ID: "job_0123456789abcdef", Kind: "enrollment", State: contracts.JobQueued, Revision: 0, IdempotencyKey: "request-1", TargetServerID: "server-0123456789abcdef", ExpiresAt: now.Add(10 * time.Minute)}
+	server := testServer()
+	server.ID = job.TargetServerID
+	if err := store.EnsureServer(ctx, server); err != nil {
+		t.Fatal(err)
+	}
 	created, wasCreated, err := store.CreateJob(ctx, job, "request-hash-1", now)
 	if err != nil || !wasCreated || created.ID != job.ID {
 		t.Fatalf("create job: created=%v job=%+v err=%v", wasCreated, created, err)
@@ -149,5 +154,41 @@ func TestActionJobLeaseReclaimAndIdempotentCompletion(t *testing.T) {
 	replay, err := store.CompleteActionJob(ctx, created.ID, "stale-token", response, now.Add(4*time.Minute))
 	if err != nil || replay.State != contracts.JobSucceeded || replay.Result == nil {
 		t.Fatalf("idempotent result replay: job=%+v err=%v", replay, err)
+	}
+}
+
+func TestCancelOrphanedEnrollmentJobs(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenStore(ctx, ":memory:", StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now()
+	node := testServer()
+	for _, id := range []contracts.ServerID{"server-orphan-sweep-1", "server-orphan-sweep-2"} {
+		node.ID = id
+		if err := store.EnsureServer(ctx, node); err != nil {
+			t.Fatal(err)
+		}
+		job := contracts.Job{ID: "enroll-" + string(id), Kind: "enrollment", State: contracts.JobQueued, TargetServerID: id, IdempotencyKey: "sweep", ExpiresAt: now.Add(time.Hour)}
+		if _, _, err := store.CreateJob(ctx, job, "hash", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate a deletion by an older hub.
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM servers WHERE id='server-orphan-sweep-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.CancelOrphanedEnrollmentJobs(ctx, now); err != nil || n != 1 {
+		t.Fatalf("sweep cancelled %d: %v", n, err)
+	}
+	job, _, err := store.GetJob(ctx, "enroll-server-orphan-sweep-1")
+	if err != nil || job.State != contracts.JobCancelled || job.Revision != 1 {
+		t.Fatalf("orphan job = %+v, %v", job, err)
+	}
+	jobs, err := store.OpenEnrollmentJobs(ctx, now, true)
+	if err != nil || len(jobs) != 1 || jobs[0].TargetServerID != "server-orphan-sweep-2" {
+		t.Fatalf("open jobs = %+v, %v", jobs, err)
 	}
 }

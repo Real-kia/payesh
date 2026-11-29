@@ -194,6 +194,10 @@ type NodeMetricSample struct {
 	Validity             map[string]string  `json:"validity,omitempty"`
 }
 
+// MaxSourceClockLead is how far a node clock may run ahead of the hub, at most
+// one minimum sampling interval, before its timestamps count as uncertain.
+const MaxSourceClockLead = 5 * time.Second
+
 // WithReceivedAt creates the hub/API record. Callers must use the actual time
 // at which the hub durably accepts the sample, not a node-provided value.
 func (s NodeMetricSample) WithReceivedAt(receivedAt time.Time) (MetricSample, error) {
@@ -204,7 +208,7 @@ func (s NodeMetricSample) WithReceivedAt(receivedAt time.Time) (MetricSample, er
 		return MetricSample{}, errors.New("received_at is required at hub ingestion")
 	}
 	uncertainty := s.TimestampUncertainty
-	if uncertainty == "" && receivedAt.Before(s.ObservedAt) {
+	if uncertainty == "" && receivedAt.Add(MaxSourceClockLead).Before(s.ObservedAt) {
 		uncertainty = "source-clock-ahead"
 	}
 	return MetricSample{

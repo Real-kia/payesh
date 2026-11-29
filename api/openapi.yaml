@@ -362,6 +362,19 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /jobs:
+    get:
+      operationId: listOpenEnrollmentJobs
+      summary: List unexpired queued and running enrollment jobs, including jobs awaiting orphan cleanup
+      security: [{ SessionCookie: [] }, { BearerAuth: [] }]
+      parameters:
+        - { name: kind, in: query, required: true, schema: { type: string, enum: [enrollment] } }
+        - { name: state, in: query, required: true, schema: { type: string, enum: [open] } }
+      responses:
+        '200': { description: Open jobs and count, content: { application/json: { schema: { type: object, required: [items, count], properties: { items: { type: array, maxItems: 10000, items: { $ref: '#/components/schemas/Job' } }, count: { type: integer } } } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /jobs/{jobId}:
     parameters:
       - { name: jobId, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
@@ -425,7 +438,7 @@ paths:
       security: [{ SessionCookie: [], CSRFToken: [] }, { BearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CSRFHeader' }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [job_id, token], properties: { job_id: { type: string, maxLength: 128 }, token: { type: string, minLength: 16, maxLength: 512, writeOnly: true }, relay_server_id: { type: string, minLength: 16, maxLength: 128 }, node_route: { type: string, enum: [auto, proxy, direct], default: auto } } } } } }
-      responses: { '201': { description: Join command, content: { application/json: { schema: { type: object, properties: { command: { type: string }, script_url: { type: string }, expires_at: { type: string, format: date-time }, relay: { type: string } } } } } }, '400': { $ref: '#/components/responses/BadRequest' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
+      responses: { '201': { description: Join command, content: { application/json: { schema: { type: object, properties: { command: { type: string }, script_url: { type: string }, expires_at: { type: string, format: date-time }, relay: { type: string } } } } } }, '400': { $ref: '#/components/responses/BadRequest' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '429': { $ref: '#/components/responses/JoinCapacity' } }
   /join-links:
     get:
       operationId: listJoinLinks
@@ -439,7 +452,7 @@ paths:
       security: [{ SessionCookie: [], CSRFToken: [] }, { BearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CSRFHeader' }]
       requestBody: { required: false, content: { application/json: { schema: { type: object, properties: { relay_server_id: { type: string, minLength: 16, maxLength: 128 }, node_route: { type: string, enum: [auto, proxy, direct], default: auto }, max_uses: { type: integer, minimum: 1, maximum: 200, default: 20 } } } } } }
-      responses: { '201': { description: Reusable join command, content: { application/json: { schema: { $ref: '#/components/schemas/JoinLink' } } } }, '400': { $ref: '#/components/responses/BadRequest' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
+      responses: { '201': { description: Reusable join command, content: { application/json: { schema: { $ref: '#/components/schemas/JoinLink' } } } }, '400': { $ref: '#/components/responses/BadRequest' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '429': { $ref: '#/components/responses/JoinCapacity' } }
   /join-links/{linkId}:
     delete:
       operationId: revokeJoinLink
@@ -1142,6 +1155,13 @@ components:
       required: true
       schema: { type: string, minLength: 1, maxLength: 256 }
   responses:
+    JoinCapacity:
+      description: Open join limit reached. Error fields include limit, current_count, and oldest_expires_at.
+      headers:
+        Retry-After: { schema: { type: integer, minimum: 1 }, description: Seconds until the oldest open item expires. }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/APIError' }
     NodeTransportStatusUnavailable:
       description: Failed to read migration status or status exceeded the response-size limit; the response has only a message field.
       content:
@@ -1949,6 +1969,8 @@ components:
         notifications_enabled: { type: boolean }
         relay_cleanup_days: { type: integer, minimum: 0, maximum: 3650, default: 30, description: Relay access a node has not used for this many days is removed; 0 keeps it. }
         offline_node_cleanup_hours: { type: integer, minimum: 0, maximum: 87600, default: 0, description: Permanently delete disconnected nodes after this many hours without a heartbeat. Zero disables cleanup. }
+        max_open_join_commands: { type: integer, minimum: 1, maximum: 500, default: 30 }
+        max_open_join_links: { type: integer, minimum: 1, maximum: 500, default: 30 }
         join_command_expiry_hours: { type: integer, minimum: 1, maximum: 720, default: 24, description: Lifetime of one-line join commands and pairing tokens in hours. }
         revision: { $ref: '#/components/schemas/DecimalUint64' }
         pressure_state: { type: string, enum: [normal, warning, saving] }

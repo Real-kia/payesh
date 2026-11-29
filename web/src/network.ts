@@ -23,7 +23,11 @@ export function networkRates(samples: MetricSample[], name: string): Array<numbe
 }
 
 export function formatNetworkRate(bytesPerSecond: number | null | undefined): string {
-  return bytesPerSecond == null || !Number.isFinite(bytesPerSecond) ? '—' : `${(bytesPerSecond * 8 / 1_000_000).toFixed(2)} Mbit/s`;
+  if (bytesPerSecond == null || !Number.isFinite(bytesPerSecond)) return '—';
+  const megabitsPerSecond = bytesPerSecond / 125_000;
+  return megabitsPerSecond > 1_000
+    ? `${(megabitsPerSecond / 1_000).toFixed(2)} Gbit/s`
+    : `${megabitsPerSecond.toFixed(2)} Mbit/s`;
 }
 
 export function networkRollupRate(rollup: Record<string, unknown> | undefined): number | null {

@@ -86,6 +86,18 @@ nodes that already exceed the timeout when the setting is enabled. The hub
 and nodes awaiting their first connection are protected. Cleanup also skips
 nodes with frozen or relinquished cutover authority.
 
+## Fleet traffic history
+
+When **Save fleet traffic history** is on, the hub keeps fine-resolution fleet
+bandwidth for 24 hours and hourly totals for 30 days. The owner can choose
+**5 minutes** (default), **1 minute**, **30 seconds** or **15 seconds** for the
+fine records. Records under five minutes are built from raw samples, so they
+need a sampling interval no longer than the record (well under a minute for
+one-minute records); in storage-saving mode they may show gaps. Changing the detail keeps
+existing records; new records start at the next boundary. The setting is
+available through `GET`/`PUT /api/v1/settings/fleet-traffic` as `fine_seconds`
+(`15`, `30`, `60` or `300`).
+
 ## Server country flags
 
 The hub shows a country flag before each server name. It finds the country by
@@ -104,3 +116,17 @@ simply has no flag. A changed address triggers a new lookup.
 Set `PAYESH_COUNTRY_LOOKUP=false` in `/etc/payesh/payesh.env` and restart
 `payesh-server` to turn lookups off. Flag emoji are drawn by the browser's
 system font; Windows shows the two-letter code instead.
+
+**Storage & sampling** also controls enrollment. The owner can set the maximum
+number of open join commands and reusable join links from 1 to 500. Each defaults
+to 30. Set a different startup default with
+`--max-open-join-commands` / `PAYESH_MAX_OPEN_JOIN_COMMANDS` or
+`--max-open-join-links` / `PAYESH_MAX_OPEN_JOIN_LINKS`. Flags take precedence over
+environment variables. Saved owner settings take effect immediately and override
+the startup defaults.
+
+An issued command occupies a slot while its target exists and its unexpired
+enrollment is queued or running. A reusable link occupies a slot while it has
+uses remaining and is unexpired and active. If a limit is reached, the creation
+API returns HTTP 429 with the limit, current count, oldest expiry, and
+`Retry-After`.

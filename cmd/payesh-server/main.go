@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
@@ -75,7 +76,31 @@ func main() {
 	nodeTLSCert := flag.String("node-tls-cert", os.Getenv("PAYESH_NODE_TLS_CERT"), "node transport TLS server certificate PEM path")
 	nodeTLSKey := flag.String("node-tls-key", os.Getenv("PAYESH_NODE_TLS_KEY"), "node transport TLS server private key PEM path")
 	transportURL := flag.String("transport-url", os.Getenv("PAYESH_TRANSPORT_URL"), "public transport URL advertised to nodes (or PAYESH_TRANSPORT_URL)")
+	maxJoinCommands := flag.Int("max-open-join-commands", monitoring.DefaultMaxOpenJoins, "maximum open join commands (or PAYESH_MAX_OPEN_JOIN_COMMANDS)")
+	maxJoinLinks := flag.Int("max-open-join-links", monitoring.DefaultMaxOpenJoins, "maximum open join links (or PAYESH_MAX_OPEN_JOIN_LINKS)")
 	flag.Parse()
+	for _, setting := range []struct {
+		flagName, envName string
+		value             *int
+	}{
+		{"max-open-join-commands", "PAYESH_MAX_OPEN_JOIN_COMMANDS", maxJoinCommands},
+		{"max-open-join-links", "PAYESH_MAX_OPEN_JOIN_LINKS", maxJoinLinks},
+	} {
+		explicit := false
+		flag.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == setting.flagName })
+		if raw := os.Getenv(setting.envName); raw != "" && !explicit {
+			value, err := strconv.Atoi(strings.TrimSpace(raw))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, setting.envName, "must be an integer")
+				os.Exit(2)
+			}
+			*setting.value = value
+		}
+		if err := monitoring.ValidateOpenJoinLimit(*setting.value); err != nil {
+			fmt.Fprintln(os.Stderr, setting.flagName, err)
+			os.Exit(2)
+		}
+	}
 	nodeConfig, nodeConfigErr := newNodeTransportConfig(*nodeListen, *nodeTLSCert, *nodeTLSKey)
 	if nodeConfigErr != nil {
 		fmt.Fprintln(os.Stderr, "configure node transport:", nodeConfigErr)
@@ -104,7 +129,7 @@ func main() {
 		}
 		localServerID = identity
 	}
-	store, err := monitoring.OpenStore(ctx, *dbPath, monitoring.StoreOptions{LocalServerID: localServerID, MaxBytes: monitoring.DefaultDatabaseLimit, ManagedPaths: []string{"/var/log/payesh"}})
+	store, err := monitoring.OpenStore(ctx, *dbPath, monitoring.StoreOptions{LocalServerID: localServerID, MaxBytes: monitoring.DefaultDatabaseLimit, ManagedPaths: []string{"/var/log/payesh"}, MaxOpenJoinCommands: *maxJoinCommands, MaxOpenJoinLinks: *maxJoinLinks})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "open store:", err)
 		os.Exit(1)
@@ -197,6 +222,9 @@ func main() {
 			}
 			if livenessErr := evaluateUnreachable(pruneCtx, store, alertEngine, now); livenessErr != nil && pruneCtx.Err() == nil {
 				fmt.Fprintln(os.Stderr, "evaluate node liveness:", livenessErr)
+			}
+			if _, sweepErr := store.CancelOrphanedEnrollmentJobs(pruneCtx, now); sweepErr != nil && pruneCtx.Err() == nil {
+				fmt.Fprintln(os.Stderr, "cancel orphaned enrollment jobs:", sweepErr)
 			}
 			if _, expireErr := store.ExpireStaleEnrollmentJobs(pruneCtx, now); expireErr != nil && pruneCtx.Err() == nil {
 				fmt.Fprintln(os.Stderr, "expire enrollment jobs:", expireErr)
@@ -830,7 +858,7 @@ func cleanUpOfflineNodes(ctx context.Context, store *monitoring.Store, authority
 		return
 	}
 	for range 10 {
-		id, err := store.DeleteExpiredOfflineNode(ctx, now, settings.OfflineNodeCleanupHours)
+		id, err := store.ExpiredOfflineNode(ctx, now, settings.OfflineNodeCleanupHours)
 		if err != nil {
 			if ctx.Err() == nil {
 				fmt.Fprintln(os.Stderr, "offline node cleanup:", err)
@@ -840,12 +868,24 @@ func cleanUpOfflineNodes(ctx context.Context, store *monitoring.Store, authority
 		if id == "" {
 			return
 		}
-		fmt.Fprintln(os.Stderr, "offline node cleanup: deleted", id)
-		if authority != nil {
-			if err := authority.RevokeServer(id); err != nil {
-				fmt.Fprintln(os.Stderr, "offline node cleanup: revoke deleted node identity:", err)
-			}
+		remove := func(identity []byte) error {
+			return store.DeleteExpiredOfflineNodeWithIdentity(ctx, now, settings.OfflineNodeCleanupHours, id, identity)
 		}
+		if authority != nil {
+			err = authority.RevokeServerForDeletion(id, remove)
+		} else {
+			err = remove(nil)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				fmt.Fprintln(os.Stderr, "offline node cleanup:", err)
+			}
+			return
+		}
+		fmt.Fprintln(os.Stderr, "offline node cleanup: deleted", id)
 	}
 }
 

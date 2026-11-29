@@ -41,8 +41,20 @@ func TestFleetTrafficSettingsRequireOwnerAndCSRF(t *testing.T) {
 		}
 	}
 	assertHistory(false)
+	check("PUT", settings, `{"fine_seconds":60}`, owner, ownerCSRF, 409)
 	check("PUT", settings, `{"enabled":true}`, owner, ownerCSRF, 200)
 	assertHistory(true)
+	check("PUT", settings, `{"fine_seconds":120}`, owner, ownerCSRF, 400)
+	check("PUT", settings, `{"fine_seconds":60}`, editor, editorCSRF, 403)
+	for _, raw := range [][]byte{check("PUT", settings, `{"fine_seconds":60}`, owner, ownerCSRF, 200), check("GET", settings, "", editor, "", 200)} {
+		var saved struct {
+			Enabled     bool `json:"enabled"`
+			FineSeconds int  `json:"fine_seconds"`
+		}
+		if err := json.Unmarshal(raw, &saved); err != nil || !saved.Enabled || saved.FineSeconds != 60 {
+			t.Fatalf("resolution was not saved: %s (%v)", raw, err)
+		}
+	}
 	check("PUT", settings, `{"enabled":false}`, owner, ownerCSRF, 200)
 	assertHistory(false)
 }

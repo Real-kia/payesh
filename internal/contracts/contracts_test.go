@@ -152,6 +152,9 @@ func TestNodeSampleIsStampedOnlyByTheHub(t *testing.T) {
 	if stored.ClockSkewCode() != "source-clock-ahead" {
 		t.Fatalf("unexpected skew code: %s", stored.ClockSkewCode())
 	}
+	if near, err := nodeSample.WithReceivedAt(nodeSample.ObservedAt.Add(-MaxSourceClockLead)); err != nil || near.TimestampUncertainty != "" {
+		t.Fatalf("a small clock lead was marked uncertain: %q %v", near.TimestampUncertainty, err)
+	}
 	if _, err := nodeSample.WithReceivedAt(time.Time{}); err == nil {
 		t.Fatal("zero hub receipt time accepted")
 	}

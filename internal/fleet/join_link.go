@@ -27,7 +27,6 @@ import (
 // use limit and can be stopped at any time.
 
 const (
-	maxJoinLinks       = 16
 	defaultJoinLinkUse = 20
 	maxJoinLinkUses    = 200
 	maxJoinServerName  = 64
@@ -101,6 +100,9 @@ func (s *InstallService) JoinLinksHandler() http.Handler {
 			}
 			link, err := s.CreateJoinLink(r.Context(), request, s.requestBaseURL(r))
 			if err != nil {
+				if writeJoinCapacityError(w, err, s.now()) {
+					return
+				}
 				writeFleetError(w, http.StatusBadRequest, "join_link_failed", err.Error(), false)
 				return
 			}
@@ -192,18 +194,6 @@ func (s *InstallService) CreateJoinLink(ctx context.Context, request joinLinkReq
 	}
 	link.ID = hex.EncodeToString(raw)
 
-	s.mu.Lock()
-	open := 0
-	for _, existing := range s.joinLinks {
-		if !existing.Revoked && existing.ExpiresAt.After(now) {
-			open++
-		}
-	}
-	s.mu.Unlock()
-	if open >= maxJoinLinks {
-		return joinLinkView{}, errors.New("too many open join links; stop one you no longer need")
-	}
-
 	fetch := "curl -fsSL"
 	if request.RelayServerID != "" {
 		link.RelayID = contracts.ServerID(request.RelayServerID)
@@ -236,12 +226,12 @@ func (s *InstallService) CreateJoinLink(ctx context.Context, request joinLinkReq
 	// $(hostname) expands on the server, so each one is named after itself.
 	link.Command = fetch + ` "` + link.BaseURL + "/api/v1/join-scripts/" + link.ID + `?name=$(hostname)" | sudo sh`
 
-	s.mu.Lock()
-	if s.joinLinks == nil {
-		s.joinLinks = map[string]*joinLink{}
+	if err := s.registerJoinLink(ctx, link); err != nil {
+		if link.RelayID != "" && link.SharedUser != "" {
+			_ = s.Store.DeleteRelayGrant(context.WithoutCancel(ctx), link.RelayID, link.SharedUser)
+		}
+		return joinLinkView{}, err
 	}
-	s.joinLinks[link.ID] = link
-	s.mu.Unlock()
 	return link.view(), nil
 }
 
@@ -252,7 +242,7 @@ func (s *InstallService) ListJoinLinks() []joinLinkView {
 	defer s.mu.Unlock()
 	items := []joinLinkView{}
 	for _, link := range s.joinLinks {
-		if !link.Revoked && link.ExpiresAt.After(now) {
+		if link.open(now) {
 			items = append(items, link.view())
 		}
 	}
@@ -313,8 +303,7 @@ func (s *InstallService) mintFromLink(ctx context.Context, link *joinLink, reque
 		if relayGranted {
 			_ = s.Store.DeleteRelayGrant(context.WithoutCancel(ctx), link.RelayID, "node-"+string(serverID))
 		}
-		_ = s.Authority.RevokeServer(serverID)
-		_ = s.Store.DeleteServer(context.WithoutCancel(ctx), serverID, revision)
+		_ = s.deleteJoinServer(context.WithoutCancel(ctx), serverID, revision)
 	}()
 
 	// Running the command again on the same machine replaces its unused entry
@@ -335,7 +324,7 @@ func (s *InstallService) mintFromLink(ctx context.Context, link *joinLink, reque
 		serverID = ""
 		return nil, errors.New("could not add the server")
 	}
-	enrollment, err := s.Authority.IssueEnrollmentWithTTL(serverID, now, s.joinTTL(ctx))
+	enrollment, err := issueJoinEnrollment(ctx, s.Store, s.Authority, serverID, now, s.joinTTL(ctx))
 	if err != nil {
 		return nil, errors.New("could not issue an enrollment for this server")
 	}
@@ -392,8 +381,13 @@ func (s *InstallService) discardPendingServer(ctx context.Context, link *joinLin
 	if link.RelayID != "" {
 		_ = s.Store.DeleteRelayGrant(ctx, link.RelayID, "node-"+string(id))
 	}
-	_ = s.Authority.RevokeServer(id)
-	_ = s.Store.DeleteServer(ctx, id, server.ConfigurationRevision)
+	_ = s.deleteJoinServer(ctx, id, server.ConfigurationRevision)
+}
+
+func (s *InstallService) deleteJoinServer(ctx context.Context, id contracts.ServerID, revision uint64) error {
+	return s.Authority.RevokeServerForDeletion(id, func(identity []byte) error {
+		return s.Store.DeleteServerWithIdentity(ctx, id, revision, identity)
+	})
 }
 
 // joinServerName keeps a hostname usable as a display name.
@@ -427,7 +421,7 @@ func (s *InstallService) sweepJoinLinks(now time.Time) {
 		if link.latest.After(done) {
 			done = link.latest
 		}
-		if (link.Revoked || !link.ExpiresAt.After(now)) && !done.After(now) {
+		if !link.open(now) && !done.After(now) {
 			link.closeBundles()
 			delete(s.joinLinks, key)
 		}

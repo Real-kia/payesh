@@ -230,6 +230,11 @@ func (ca *CertificateAuthority) IssueEnrollment(serverID contracts.ServerID, now
 // IssueEnrollmentWithTTL returns a single-use pairing token with a custom lifetime. Tokens are
 // stored as digests and are never logged or returned after Consume succeeds.
 func (ca *CertificateAuthority) IssueEnrollmentWithTTL(serverID contracts.ServerID, now time.Time, ttl time.Duration) (Enrollment, error) {
+	return ca.IssueEnrollmentIf(serverID, now, ttl, nil)
+}
+
+// IssueEnrollmentIf checks eligibility while serialized with server revocation.
+func (ca *CertificateAuthority) IssueEnrollmentIf(serverID contracts.ServerID, now time.Time, ttl time.Duration, check func() error) (Enrollment, error) {
 	if len(serverID) < 16 || len(serverID) > 128 {
 		return Enrollment{}, errors.New("invalid server id")
 	}
@@ -243,6 +248,12 @@ func (ca *CertificateAuthority) IssueEnrollmentWithTTL(serverID contracts.Server
 	expiresAt := now.Add(ttl)
 	digest := sha256.Sum256([]byte(token))
 	ca.mu.Lock()
+	if check != nil {
+		if err := check(); err != nil {
+			ca.mu.Unlock()
+			return Enrollment{}, err
+		}
+	}
 	if _, enrolled := ca.certificates[serverID]; enrolled {
 		ca.mu.Unlock()
 		return Enrollment{}, ErrServerAlreadyEnrolled
@@ -409,6 +420,10 @@ func (ca *CertificateAuthority) Enroll(e *Enrollment, token string, now time.Tim
 	ca.mu.Lock()
 	// The pending reservation prevents another enrollment from racing this
 	// certificate into ownership. Publish ownership before returning it.
+	if ownedDigest, ok := ca.serverEnrollments[record.serverID]; !ok || ownedDigest != digest {
+		ca.mu.Unlock()
+		return NodeIdentity{}, errors.New("invalid_or_expired_enrollment")
+	}
 	delete(ca.pending, record.serverID)
 	ca.certificates[record.serverID] = fingerprintValue
 	if err := ca.persistLocked(); err != nil {
@@ -422,8 +437,8 @@ func (ca *CertificateAuthority) Enroll(e *Enrollment, token string, now time.Tim
 
 func (ca *CertificateAuthority) clearPending(serverID contracts.ServerID, digest [sha256.Size]byte) {
 	ca.mu.Lock()
-	delete(ca.pending, serverID)
 	if ownedDigest, ok := ca.serverEnrollments[serverID]; ok && ownedDigest == digest {
+		delete(ca.pending, serverID)
 		delete(ca.serverEnrollments, serverID)
 	}
 	_ = ca.persistLocked()
@@ -578,6 +593,10 @@ func (ca *CertificateAuthority) persistLocked() error {
 	if ca.repository == nil {
 		return nil
 	}
+	return ca.saveLocked(ca.repository.SaveIdentityState)
+}
+
+func (ca *CertificateAuthority) saveLocked(save func([]byte) error) error {
 	key, err := x509.MarshalPKCS8PrivateKey(ca.key)
 	if err != nil {
 		return err
@@ -599,7 +618,7 @@ func (ca *CertificateAuthority) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	return ca.repository.SaveIdentityState(data)
+	return save(data)
 }
 
 func (ca *CertificateAuthority) restoreLocked(data []byte) error {
@@ -672,6 +691,50 @@ func (ca *CertificateAuthority) RevokeServer(serverID contracts.ServerID) error 
 		return nil
 	}
 	return ca.Revoke(NodeIdentity{ServerID: serverID, Fingerprint: fp})
+}
+
+// RevokeServerForDeletion revokes a server's token and certificate while
+// commit saves the identity snapshot and performs deletion in one transaction.
+func (ca *CertificateAuthority) RevokeServerForDeletion(serverID contracts.ServerID, commit func([]byte) error) error {
+	ca.mu.Lock()
+	digest, hasToken := ca.serverEnrollments[serverID]
+	record := ca.enrollments[digest]
+	_, pending := ca.pending[serverID]
+	fp, hasCert := ca.certificates[serverID]
+	_, wasRevoked := ca.revoked[fp]
+	if hasToken {
+		delete(ca.serverEnrollments, serverID)
+		delete(ca.enrollments, digest)
+		delete(ca.pending, serverID)
+	}
+	if hasCert {
+		delete(ca.certificates, serverID)
+		ca.revoked[fp] = struct{}{}
+	}
+	err := ca.saveLocked(commit)
+	if err != nil {
+		if hasToken {
+			ca.serverEnrollments[serverID] = digest
+			ca.enrollments[digest] = record
+		}
+		if pending {
+			ca.pending[serverID] = struct{}{}
+		}
+		if hasCert {
+			ca.certificates[serverID] = fp
+			if !wasRevoked {
+				delete(ca.revoked, fp)
+			}
+		}
+	}
+	listeners := append([]func(contracts.ServerID, string){}, ca.revocationListeners...)
+	ca.mu.Unlock()
+	if err == nil && hasCert {
+		for _, listener := range listeners {
+			listener(serverID, fp)
+		}
+	}
+	return err
 }
 
 // IssueNodeIdentity directly provisions a valid NodeIdentity for a server,

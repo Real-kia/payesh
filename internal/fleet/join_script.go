@@ -26,8 +26,6 @@ import (
 // from the hub, optionally through a relay node, so the server needs neither
 // GitHub nor international access.
 
-const maxJoinScripts = 32
-
 type joinScript struct {
 	ID           string
 	ServerID     contracts.ServerID
@@ -79,6 +77,9 @@ func (s *InstallService) JoinScriptHandler() http.Handler {
 		}
 		response, err := s.CreateJoinScript(r.Context(), serverID, request, s.requestBaseURL(r))
 		if err != nil {
+			if writeJoinCapacityError(w, err, s.now()) {
+				return
+			}
 			writeFleetError(w, http.StatusBadRequest, "join_script_failed", err.Error(), false)
 			return
 		}
@@ -130,6 +131,11 @@ func (s *InstallService) CreateJoinScript(ctx context.Context, serverID contract
 	if !found || job.Kind != "enrollment" || job.TargetServerID != serverID || job.State != contracts.JobQueued || !job.ExpiresAt.After(s.now()) {
 		return joinScriptResponse{}, errors.New("the enrollment for this server is missing or expired; create a new command")
 	}
+	if s.Authority != nil {
+		if err := s.Authority.ValidateEnrollmentToken(serverID, request.Token, s.now()); err != nil {
+			return joinScriptResponse{}, err
+		}
+	}
 	transportURL, trustPEM := s.TransportURL, s.HubTrustPEM
 	if s.ResolveTransport != nil {
 		if transportURL, trustPEM, err = s.ResolveTransport(); err != nil {
@@ -169,29 +175,9 @@ func (s *InstallService) CreateJoinScript(ctx context.Context, serverID contract
 		return joinScriptResponse{}, err
 	}
 	script.ID = hex.EncodeToString(id)
-	s.mu.Lock()
-	if s.joinScripts == nil {
-		s.joinScripts = map[string]*joinScript{}
+	if err := s.registerJoinScript(ctx, script); err != nil {
+		return joinScriptResponse{}, err
 	}
-	now := s.now()
-	for key, existing := range s.joinScripts {
-		if !existing.ExpiresAt.After(now) {
-			existing.close()
-			delete(s.joinScripts, key)
-		}
-	}
-	single := 0
-	for _, existing := range s.joinScripts {
-		if !existing.shared {
-			single++
-		}
-	}
-	if single >= maxJoinScripts {
-		s.mu.Unlock()
-		return joinScriptResponse{}, errors.New("too many open join commands; wait for older ones to expire")
-	}
-	s.joinScripts[script.ID] = script
-	s.mu.Unlock()
 
 	response.ScriptURL = script.BaseURL + "/api/v1/join-scripts/" + script.ID
 	fetch := "curl -fsSL"
@@ -278,7 +264,7 @@ func (s *InstallService) JoinScriptDownloads() http.Handler {
 			}
 			script, ok = minted, true
 		}
-		if !ok || !script.ExpiresAt.After(s.now()) {
+		if !ok || !script.ExpiresAt.After(s.now()) || !s.joinScriptUsable(r.Context(), script) {
 			http.Error(w, "this join command has expired; create a new one in the dashboard", http.StatusNotFound)
 			return
 		}
@@ -325,6 +311,11 @@ func (s *InstallService) joinManifest(ctx context.Context, script *joinScript, a
 			return "", err
 		}
 		s.mu.Lock()
+		if s.joinScripts[script.ID] != script {
+			s.mu.Unlock()
+			bundle.Close()
+			return "", errors.New("this join command is no longer open")
+		}
 		if existing, raced := script.bundles[arch]; raced {
 			s.mu.Unlock()
 			bundle.Close()
@@ -509,12 +500,12 @@ func (s *InstallService) RelaysHandler() http.Handler {
 // SweepExpired forgets expired join scripts and deletes download bundles
 // whose lease has ended, so nothing they created stays on disk.
 func (s *InstallService) SweepExpired(now time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	s.mu.Lock()
-	for key, script := range s.joinScripts {
-		if !script.ExpiresAt.After(now) {
-			script.close()
-			delete(s.joinScripts, key)
-		}
+	jobs, err := s.openJoinScriptJobs(ctx, now)
+	if err == nil {
+		s.removeClosedJoinScripts(now, jobs)
 	}
 	s.sweepJoinLinks(now)
 	s.mu.Unlock()

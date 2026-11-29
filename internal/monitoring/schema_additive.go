@@ -130,10 +130,15 @@ var additiveTables = []additiveTable{
 
 var additiveColumns = []additiveColumn{
 	{table: "fleet_traffic_settings", column: "next_five_minutes", ddl: `ALTER TABLE fleet_traffic_settings ADD COLUMN next_five_minutes TEXT NOT NULL DEFAULT ''`},
+	// Length of new fine-resolution fleet traffic buckets, in seconds (60 or 300).
+	{table: "fleet_traffic_settings", column: "fine_seconds", ddl: `ALTER TABLE fleet_traffic_settings ADD COLUMN fine_seconds INTEGER NOT NULL DEFAULT 300`},
+	{table: "fleet_traffic_five_minutes", column: "bucket_seconds", ddl: `ALTER TABLE fleet_traffic_five_minutes ADD COLUMN bucket_seconds INTEGER NOT NULL DEFAULT 300`},
 	// Days after which relay access a node no longer uses is removed; 0 keeps it.
 	{table: "storage_settings", column: "relay_cleanup_days", ddl: `ALTER TABLE storage_settings ADD COLUMN relay_cleanup_days INTEGER NOT NULL DEFAULT 30`},
 	// Lifetime of one-line join commands and pairing tokens in hours (default: 24 = 1 day).
 	{table: "storage_settings", column: "join_command_expiry_hours", ddl: `ALTER TABLE storage_settings ADD COLUMN join_command_expiry_hours INTEGER NOT NULL DEFAULT 24`},
+	{table: "storage_settings", column: "max_open_join_commands", ddl: `ALTER TABLE storage_settings ADD COLUMN max_open_join_commands INTEGER`},
+	{table: "storage_settings", column: "max_open_join_links", ddl: `ALTER TABLE storage_settings ADD COLUMN max_open_join_links INTEGER`},
 	{table: "storage_settings", column: "offline_node_cleanup_hours", ddl: `ALTER TABLE storage_settings ADD COLUMN offline_node_cleanup_hours INTEGER NOT NULL DEFAULT 0`},
 	// When a node was last seen connecting through the relay.
 	// Addresses the node reports on its own interfaces, separated by U+001F.

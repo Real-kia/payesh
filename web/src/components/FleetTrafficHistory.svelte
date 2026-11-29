@@ -35,7 +35,7 @@
 
 <article class="panel fleet-traffic">
   <div class="panel-heading">
-    <div><h2>Fleet traffic history</h2><span class="muted">{mode === 'Bandwidth' ? 'Recorded bandwidth · Mbit/s' : range < 24 ? 'Recorded traffic' : range === 24 ? 'Recorded hourly totals' : 'Recorded daily totals'} · {timezone}</span></div>
+    <div><h2>Fleet traffic history</h2><span class="muted">{mode === 'Bandwidth' ? 'Recorded bandwidth' : range < 24 ? 'Recorded traffic' : range === 24 ? 'Recorded hourly totals' : 'Recorded daily totals'} · {timezone}</span></div>
     <div class="filters">
       {#if !PREVIEW_MODE && tagOptions.length}
         <details class="tag-picker">

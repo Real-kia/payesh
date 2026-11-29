@@ -12,6 +12,8 @@ import (
 )
 
 const DefaultDatabaseLimit int64 = 1000000000
+const DefaultMaxOpenJoins = 30
+const MaxOpenJoins = 500
 const maxOfflineNodeCleanupHours = 87600
 
 var ErrSettingsConflict = errors.New("storage settings changed; reload and retry")
@@ -28,6 +30,8 @@ type StorageSettings struct {
 	// JoinCommandExpiryHours sets the lifetime of one-line join commands
 	// and enrollment pairing tokens in hours (default: 24 = 1 day).
 	JoinCommandExpiryHours  int    `json:"join_command_expiry_hours"`
+	MaxOpenJoinCommands     int    `json:"max_open_join_commands"`
+	MaxOpenJoinLinks        int    `json:"max_open_join_links"`
 	OfflineNodeCleanupHours int    `json:"offline_node_cleanup_hours"`
 	Revision                int64  `json:"revision,string"`
 	PressureState           string `json:"pressure_state"`
@@ -47,9 +51,22 @@ type StorageNotification struct {
 }
 
 func DefaultStorageSettings() StorageSettings {
-	return StorageSettings{MaxDatabaseBytes: DefaultDatabaseLimit, SampleSeconds: 15, PressureSampleSeconds: 60, AdaptiveSampling: true, NotificationsEnabled: true, RelayCleanupDays: 30, JoinCommandExpiryHours: 24, PressureState: "normal"}
+	return StorageSettings{MaxDatabaseBytes: DefaultDatabaseLimit, SampleSeconds: 15, PressureSampleSeconds: 60, AdaptiveSampling: true, NotificationsEnabled: true, RelayCleanupDays: 30, JoinCommandExpiryHours: 24, MaxOpenJoinCommands: DefaultMaxOpenJoins, MaxOpenJoinLinks: DefaultMaxOpenJoins, PressureState: "normal"}
 }
+func ValidateOpenJoinLimit(value int) error {
+	if value < 1 || value > MaxOpenJoins {
+		return fmt.Errorf("must be between 1 and %d", MaxOpenJoins)
+	}
+	return nil
+}
+
 func (p *StorageSettings) Validate() error {
+	if err := ValidateOpenJoinLimit(p.MaxOpenJoinCommands); err != nil {
+		return fmt.Errorf("maximum open join commands %w", err)
+	}
+	if err := ValidateOpenJoinLimit(p.MaxOpenJoinLinks); err != nil {
+		return fmt.Errorf("maximum open join links %w", err)
+	}
 	if p.MaxDatabaseBytes < 128000000 || p.MaxDatabaseBytes > 64000000000 {
 		return errors.New("database limit must be between 0.128 and 64 GB")
 	}
@@ -77,7 +94,13 @@ func (s *Store) initStorageSettings(ctx context.Context) error {
 }
 func (s *Store) StorageSettings(ctx context.Context) (StorageSettings, bool, error) {
 	p := DefaultStorageSettings()
-	err := s.db.QueryRowContext(ctx, `SELECT max_bytes,sample_seconds,pressure_seconds,adaptive,notifications,relay_cleanup_days,join_command_expiry_hours,offline_node_cleanup_hours,revision,pressure_state FROM storage_settings WHERE singleton=1`).Scan(&p.MaxDatabaseBytes, &p.SampleSeconds, &p.PressureSampleSeconds, &p.AdaptiveSampling, &p.NotificationsEnabled, &p.RelayCleanupDays, &p.JoinCommandExpiryHours, &p.OfflineNodeCleanupHours, &p.Revision, &p.PressureState)
+	if s.maxOpenJoinCommands != 0 {
+		p.MaxOpenJoinCommands = s.maxOpenJoinCommands
+	}
+	if s.maxOpenJoinLinks != 0 {
+		p.MaxOpenJoinLinks = s.maxOpenJoinLinks
+	}
+	err := s.db.QueryRowContext(ctx, `SELECT max_bytes,sample_seconds,pressure_seconds,adaptive,notifications,relay_cleanup_days,join_command_expiry_hours,offline_node_cleanup_hours,revision,pressure_state,COALESCE(max_open_join_commands,?),COALESCE(max_open_join_links,?) FROM storage_settings WHERE singleton=1`, p.MaxOpenJoinCommands, p.MaxOpenJoinLinks).Scan(&p.MaxDatabaseBytes, &p.SampleSeconds, &p.PressureSampleSeconds, &p.AdaptiveSampling, &p.NotificationsEnabled, &p.RelayCleanupDays, &p.JoinCommandExpiryHours, &p.OfflineNodeCleanupHours, &p.Revision, &p.PressureState, &p.MaxOpenJoinCommands, &p.MaxOpenJoinLinks)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, false, nil
 	}
@@ -87,6 +110,11 @@ func (s *Store) StorageSettings(ctx context.Context) (StorageSettings, bool, err
 	return p, err == nil, err
 }
 func (s *Store) SaveStorageSettings(ctx context.Context, p StorageSettings) error {
+	return s.SaveStorageSettingsWithJoinLimits(ctx, p, &p.MaxOpenJoinCommands, &p.MaxOpenJoinLinks)
+}
+
+// SaveStorageSettingsWithJoinLimits preserves the existing overrides when an older client omits them.
+func (s *Store) SaveStorageSettingsWithJoinLimits(ctx context.Context, p StorageSettings, commands, links *int) error {
 	if err := p.Validate(); err != nil {
 		return err
 	}
@@ -103,7 +131,7 @@ func (s *Store) SaveStorageSettings(ctx context.Context, p StorageSettings) erro
 		}
 		p.Revision = 1
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE storage_settings SET max_bytes=?,sample_seconds=?,pressure_seconds=?,adaptive=?,notifications=?,relay_cleanup_days=?,join_command_expiry_hours=?,offline_node_cleanup_hours=?,revision=revision+1 WHERE singleton=1 AND revision=?`, p.MaxDatabaseBytes, p.SampleSeconds, p.PressureSampleSeconds, p.AdaptiveSampling, p.NotificationsEnabled, p.RelayCleanupDays, p.JoinCommandExpiryHours, p.OfflineNodeCleanupHours, p.Revision)
+	result, err := s.db.ExecContext(ctx, `UPDATE storage_settings SET max_bytes=?,sample_seconds=?,pressure_seconds=?,adaptive=?,notifications=?,relay_cleanup_days=?,join_command_expiry_hours=?,offline_node_cleanup_hours=?,max_open_join_commands=COALESCE(?,max_open_join_commands),max_open_join_links=COALESCE(?,max_open_join_links),revision=revision+1 WHERE singleton=1 AND revision=?`, p.MaxDatabaseBytes, p.SampleSeconds, p.PressureSampleSeconds, p.AdaptiveSampling, p.NotificationsEnabled, p.RelayCleanupDays, p.JoinCommandExpiryHours, p.OfflineNodeCleanupHours, commands, links, p.Revision)
 	if err != nil {
 		return err
 	}

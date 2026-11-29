@@ -46,7 +46,8 @@
     const showBytes = fleetMode === 'traffic';
     const dailyBuckets = showBytes && daily;
     const chartTimezone = dailyBuckets ? 'UTC' : timezone;
-    const bandwidthPoints = bucketSeconds < 3600 ? { points: { show: true, size: 3 } } : {};
+    // Mark points only while they stay distinguishable, e.g. not 1,440 one-minute points.
+    const bandwidthPoints = bucketSeconds < 3600 && chartData[0].length <= 300 ? { points: { show: true, size: 3 } } : {};
     const padding = (dailyBuckets ? 86400 : bucketSeconds) / 2;
     const livePadding = fleetMode === 'bandwidth' ? 12 : 0;
     const { muted, line, surface, read } = chartColors(host);
@@ -107,11 +108,11 @@
         },
         {
           stroke: muted,
-          size: 65,
+          size: showBytes ? 65 : 90,
           grid: { stroke: line, width: 1 },
           ticks: { show: false },
           font: '11px system-ui, -apple-system, Segoe UI, sans-serif',
-          values: (_u, values) => values.map((v) => showBytes ? formatBytes(v) : (Number(v) * 8 / 1_000_000).toLocaleString([], { maximumFractionDigits: 2 }))
+          values: (_u, values) => values.map((v) => showBytes ? formatBytes(v) : formatNetworkRate(v))
         }
       ],
       cursor: {

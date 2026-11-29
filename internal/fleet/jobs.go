@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Real-kia/payesh/internal/auth"
 	"github.com/Real-kia/payesh/internal/contracts"
 	"github.com/Real-kia/payesh/internal/monitoring"
 	"github.com/Real-kia/payesh/internal/updater"
@@ -18,6 +19,10 @@ type jobHTTP struct{ store *monitoring.Store }
 func newJobHTTP(store *monitoring.Store) http.Handler { return &jobHTTP{store: store} }
 
 func (h *jobHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimRight(r.URL.Path, "/") == "/api/v1/jobs" {
+		h.openEnrollments(w, r)
+		return
+	}
 	id := strings.TrimPrefix(strings.TrimRight(r.URL.Path, "/"), "/api/v1/jobs/")
 	if id == "" || strings.Contains(id, "/") || len(id) > 128 {
 		writeFleetError(w, http.StatusNotFound, "not_found", "job not found", false)
@@ -32,6 +37,30 @@ func (h *jobHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, POST")
 		writeFleetError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed", false)
 	}
+}
+
+func (h *jobHTTP) openEnrollments(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeFleetError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed", false)
+		return
+	}
+	if r.URL.Query().Get("kind") != "enrollment" || r.URL.Query().Get("state") != "open" {
+		writeFleetError(w, http.StatusBadRequest, "invalid_request", "kind=enrollment and state=open are required", false)
+		return
+	}
+	jobs, err := h.store.OpenEnrollmentJobs(r.Context(), time.Now(), true)
+	if err != nil {
+		writeFleetError(w, http.StatusServiceUnavailable, "job_storage_unavailable", "job storage unavailable", true)
+		return
+	}
+	items := jobs[:0]
+	for _, job := range jobs {
+		if auth.AllowedServer(r, string(job.TargetServerID)) {
+			items = append(items, job)
+		}
+	}
+	writeStorageJSON(w, http.StatusOK, map[string]any{"items": items, "count": len(items)})
 }
 
 func (h *jobHTTP) get(w http.ResponseWriter, r *http.Request, id string) {

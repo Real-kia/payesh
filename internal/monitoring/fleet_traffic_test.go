@@ -2,6 +2,7 @@ package monitoring
 
 import (
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -221,5 +222,231 @@ func TestFleetTrafficIncludesServerWhileItsNextIntervalIsActive(t *testing.T) {
 	check(err)
 	if len(history.FiveMinutes) != 1 || history.FiveMinutes[0].DownloadServers != 1 {
 		t.Fatalf("newer sample dropped the server from its previous interval: %+v", history)
+	}
+}
+
+func TestFleetTrafficRevisitsBucketsWhenLateServersReport(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenStore(ctx, ":memory:", StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	ids := []contracts.ServerID{"server-fleet-0001", "server-fleet-0002"}
+	for _, id := range ids {
+		server := testServer()
+		server.ID = id
+		check(store.EnsureServer(ctx, server))
+		_, err := store.SetServerTags(ctx, id, []string{"Edge"})
+		check(err)
+	}
+	check(store.SetFleetTrafficEnabled(ctx, true, base.Add(-time.Minute)))
+	put := func(id contracts.ServerID, start time.Time, seconds int, delta, coverage string) {
+		t.Helper()
+		check(store.PutRollups(ctx, []Rollup{{ServerID: id, Metric: "net.billing.rx_bytes", BucketStart: start,
+			BucketSeconds: seconds, CounterDelta: delta, SampleCount: 2, Coverage: coverage}}))
+	}
+	assert := func(now time.Time, points func(FleetTrafficHistory) []FleetTrafficHour, bytes string, servers int) {
+		t.Helper()
+		tags := []string{"", "edge"}
+		if servers == 0 {
+			// Only the fleet keeps an empty bucket to revisit.
+			tags = tags[:1]
+		}
+		for _, tag := range tags {
+			history, err := store.FleetTrafficHistoryByTag(ctx, now, tag)
+			check(err)
+			saved := points(history)
+			if len(saved) == 0 || !saved[0].Start.Equal(base) {
+				t.Fatalf("missing first bucket for %q: %+v", tag, history)
+			}
+			point := saved[0]
+			got := ""
+			if point.DownloadBytes != nil {
+				got = *point.DownloadBytes
+			}
+			if got != bytes || point.DownloadServers != servers || point.ServerCount != 2 {
+				t.Fatalf("bucket for %q = %s from %d/%d servers, want %s from %d/2", tag, got, point.DownloadServers, point.ServerCount, bytes, servers)
+			}
+		}
+	}
+	fine := func(history FleetTrafficHistory) []FleetTrafficHour { return history.FiveMinutes }
+	hourly := func(history FleetTrafficHistory) []FleetTrafficHour { return history.Hours }
+
+	// Nothing has arrived when the first five-minute bucket is saved.
+	now := base.Add(6 * time.Minute)
+	check(store.captureFleetTraffic(ctx, now))
+	assert(now, fine, "", 0)
+	put(ids[0], base, MidRollupSeconds, "100", "complete")
+	now = now.Add(30 * time.Second)
+	check(store.captureFleetTraffic(ctx, now))
+	assert(now, fine, "100", 1)
+	put(ids[1], base, MidRollupSeconds, "200", "complete")
+	now = now.Add(time.Hour)
+	check(store.captureFleetTraffic(ctx, now))
+	assert(now, fine, "300", 2)
+	// A later gap never removes a server that was already counted.
+	put(ids[1], base, MidRollupSeconds, "", "uncertain")
+	check(store.captureFleetTraffic(ctx, now))
+	assert(now, fine, "300", 2)
+
+	put(ids[0], base, HourRollupSeconds, "1000", "complete")
+	now = base.Add(time.Hour + 5*time.Minute)
+	check(store.captureFleetTraffic(ctx, now))
+	assert(now, hourly, "1000", 1)
+	put(ids[1], base, HourRollupSeconds, "2000", "complete")
+	now = now.Add(10 * time.Hour)
+	check(store.captureFleetTraffic(ctx, now))
+	assert(now, hourly, "3000", 2)
+}
+
+func TestFleetTrafficOneMinuteBucketsFromSamples(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenStore(ctx, ":memory:", StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	server := testServer()
+	check(store.EnsureServer(ctx, server))
+	if err := store.SetFleetTrafficFineSeconds(ctx, 60); err == nil {
+		t.Fatal("changed the resolution while recording was off")
+	}
+	check(store.SetFleetTrafficEnabled(ctx, true, base))
+	if err := store.SetFleetTrafficFineSeconds(ctx, 120); err == nil {
+		t.Fatal("accepted an unsupported resolution")
+	}
+	// The first five minutes are saved at the default length.
+	var samples []contracts.NodeMetricSample
+	for index := range 60 {
+		// Samples sit 10 s past each 15 s step, so intervals cross minute
+		// boundaries. 1500 bytes per 15 s is 6000 bytes per full minute.
+		at := base.Add(time.Duration(index)*15*time.Second + 10*time.Second)
+		samples = append(samples, testNodeSample(uint64(index+1), at, 1, strconv.Itoa(1000000+index*1500)))
+	}
+	_, err = store.IngestNodeBatch(ctx, server.ID, samples[:24], nil, samples[23].ObservedAt)
+	check(err)
+	check(store.drainRollupQueue(ctx))
+	check(store.captureFleetTraffic(ctx, base.Add(6*time.Minute)))
+	check(store.SetFleetTrafficFineSeconds(ctx, 60))
+
+	_, err = store.IngestNodeBatch(ctx, server.ID, samples[24:], nil, samples[59].ObservedAt)
+	check(err)
+	check(store.drainRollupQueue(ctx))
+	now := base.Add(15 * time.Minute)
+	check(store.captureFleetTraffic(ctx, now))
+	history, err := store.FleetTrafficHistory(ctx, now)
+	check(err)
+	if history.FineSeconds != 60 || history.FiveMinuteEnd == nil || !history.FiveMinuteEnd.Equal(now) {
+		t.Fatalf("unexpected fine resolution: %+v", history)
+	}
+	var minutes []FleetTrafficHour
+	for _, point := range history.FiveMinutes {
+		if point.Seconds == MidRollupSeconds {
+			if !point.Start.Equal(base) {
+				t.Fatalf("unexpected five-minute bucket after switching: %+v", point)
+			}
+			continue
+		}
+		if point.Seconds != 60 {
+			t.Fatalf("unexpected bucket length: %+v", point)
+		}
+		minutes = append(minutes, point)
+	}
+	// Samples end at 00:14:55, so minutes 5 through 13 are covered in full.
+	if len(minutes) != 9 || !minutes[0].Start.Equal(base.Add(5*time.Minute)) {
+		t.Fatalf("expected nine one-minute buckets from 00:05: %+v", minutes)
+	}
+	for _, point := range minutes {
+		if point.DownloadBytes == nil || *point.DownloadBytes != "6000" || point.DownloadServers != 1 || point.UploadBytes != nil {
+			t.Fatalf("one-minute bucket split the counter incorrectly: %+v", point)
+		}
+	}
+
+	// Switching back starts at the next five-minute boundary.
+	check(store.SetFleetTrafficFineSeconds(ctx, MidRollupSeconds))
+	var cursor string
+	check(store.db.QueryRowContext(ctx, `SELECT next_five_minutes FROM fleet_traffic_settings`).Scan(&cursor))
+	if cursor != FormatPersistedTime(base.Add(15*time.Minute)) {
+		t.Fatalf("cursor after switching back = %s", cursor)
+	}
+	check(store.captureFleetTraffic(ctx, now.Add(time.Hour)))
+	history, err = store.FleetTrafficHistory(ctx, now.Add(time.Hour))
+	check(err)
+	for _, point := range history.FiveMinutes {
+		if point.Seconds == 60 && (point.DownloadServers != 1 || *point.DownloadBytes != "6000") {
+			t.Fatalf("five-minute capture changed a one-minute bucket: %+v", point)
+		}
+	}
+}
+
+func TestFleetTrafficFifteenSecondBucketsFromSamples(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenStore(ctx, ":memory:", StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	server := testServer()
+	check(store.EnsureServer(ctx, server))
+	check(store.SetFleetTrafficEnabled(ctx, true, base))
+	check(store.SetFleetTrafficFineSeconds(ctx, 15))
+	var samples []contracts.NodeMetricSample
+	for index := range 40 {
+		// Samples sit 10 s past each 15 s step, so every interval crosses a
+		// bucket boundary. Each full bucket still holds 1500 bytes.
+		at := base.Add(time.Duration(index)*15*time.Second + 10*time.Second)
+		samples = append(samples, testNodeSample(uint64(index+1), at, 1, strconv.Itoa(1000000+index*1500)))
+	}
+	_, err = store.IngestNodeBatch(ctx, server.ID, samples, nil, samples[39].ObservedAt)
+	check(err)
+	now := base.Add(11 * time.Minute)
+	// Catch-up is bounded per pass, so run enough passes to reach the end.
+	for range 3 {
+		check(store.captureFleetTraffic(ctx, now))
+	}
+	history, err := store.FleetTrafficHistory(ctx, now)
+	check(err)
+	if history.FineSeconds != 15 {
+		t.Fatalf("unexpected fine resolution: %d", history.FineSeconds)
+	}
+	var recorded []FleetTrafficHour
+	for _, point := range history.FiveMinutes {
+		if point.Seconds != 15 {
+			t.Fatalf("unexpected bucket length: %+v", point)
+		}
+		if point.DownloadBytes != nil {
+			recorded = append(recorded, point)
+		}
+	}
+	// Samples run from 00:00:10 to 00:09:55, covering 00:00:15 to 00:09:45.
+	if len(recorded) != 38 || !recorded[0].Start.Equal(base.Add(15*time.Second)) {
+		t.Fatalf("expected 38 fifteen-second buckets from 00:00:15, got %d: %+v", len(recorded), recorded)
+	}
+	for _, point := range recorded {
+		if *point.DownloadBytes != "1500" || point.DownloadServers != 1 {
+			t.Fatalf("fifteen-second bucket split the counter incorrectly: %+v", point)
+		}
 	}
 }

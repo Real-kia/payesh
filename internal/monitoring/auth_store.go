@@ -1,6 +1,7 @@
 package monitoring
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -53,10 +54,16 @@ func (s *Store) SaveIdentityState(data []byte) error {
 	if s == nil || s.db == nil {
 		return errors.New("identity store is unavailable")
 	}
+	return saveIdentityState(context.Background(), s.db, data)
+}
+
+func saveIdentityState(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, data []byte) error {
 	if len(data) == 0 || len(data) > maxIdentityStateBytes {
 		return errors.New("fleet identity state has invalid size")
 	}
-	_, err := s.db.Exec(`INSERT INTO fleet_identity_state(singleton,state_json) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET state_json=excluded.state_json`, data)
+	_, err := db.ExecContext(ctx, `INSERT INTO fleet_identity_state(singleton,state_json) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET state_json=excluded.state_json`, data)
 	if err != nil {
 		return fmt.Errorf("save fleet identity state: %w", err)
 	}

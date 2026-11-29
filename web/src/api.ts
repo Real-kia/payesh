@@ -118,7 +118,7 @@ export type TrafficPeriod = {
   counted_bytes: string;
   continuity: 'complete' | 'gap' | 'uncertain';
 };
-export type StorageSettings = { max_database_bytes: number; sample_seconds: number; pressure_sample_seconds: number; adaptive_sampling: boolean; notifications_enabled: boolean; relay_cleanup_days?: number; join_command_expiry_hours?: number; offline_node_cleanup_hours?: number; revision: string; pressure_state: string };
+export type StorageSettings = { max_database_bytes: number; sample_seconds: number; pressure_sample_seconds: number; adaptive_sampling: boolean; notifications_enabled: boolean; relay_cleanup_days?: number; join_command_expiry_hours?: number; max_open_join_commands?: number; max_open_join_links?: number; offline_node_cleanup_hours?: number; revision: string; pressure_state: string };
 export type StorageStatus = { settings: StorageSettings; database_bytes: number; recovery_snapshot_bytes: number; effective_sample_seconds: number };
 export type StorageNotification = { id: string; kind: string; message: string; created_at: string; read: boolean };
 export type DestinationFilter = { kinds?: string[]; tags?: string[]; rules?: string[]; servers?: string[] };
@@ -138,8 +138,10 @@ export type DestinationInput = Partial<{
 }>;
 export type DestinationTestResult = { ok: boolean; status: string; error?: string; duration_ms: number };
 export type TrafficQuery = { periods: TrafficPeriod[]; next_cursor?: string };
-export type FleetTrafficHour = { start: string; download_bytes: string | null; upload_bytes: string | null; download_servers: number; upload_servers: number; server_count: number };
-export type FleetTrafficHistory = { enabled: boolean; end: string; hours: FleetTrafficHour[]; five_minute_end?: string; five_minutes?: FleetTrafficHour[]; tags?: string[] };
+export type FleetTrafficHour = { start: string; download_bytes: string | null; upload_bytes: string | null; download_servers: number; upload_servers: number; server_count: number; seconds?: number };
+// five_minutes holds the fine-resolution points; fine_seconds is the length of new ones.
+export type FleetTrafficHistory = { enabled: boolean; end: string; hours: FleetTrafficHour[]; five_minute_end?: string; five_minutes?: FleetTrafficHour[]; fine_seconds?: number; tags?: string[] };
+export type FleetTrafficSettings = { enabled: boolean; fine_seconds: number };
 export type TrafficUsage = { from: string; to: string; download_bytes: string | null; upload_bytes: string | null; total_bytes: string | null; download_hours: number; upload_hours: number; requested_hours: number };
 
 export type LogEntry = {
@@ -544,9 +546,9 @@ export class ApiClient {
     const query = tag ? '?' + new URLSearchParams({ tag }) : '';
     return this.request<FleetTrafficHistory>('/fleet/traffic' + query, { signal });
   }
-  getFleetTrafficSettings(signal?: AbortSignal) { return this.request<{ enabled: boolean }>('/settings/fleet-traffic', { signal }); }
-  saveFleetTrafficSettings(enabled: boolean) {
-    return this.request<{ enabled: boolean }>('/settings/fleet-traffic', { method: 'PUT', headers: this.mutationHeaders(), body: JSON.stringify({ enabled }) });
+  getFleetTrafficSettings(signal?: AbortSignal) { return this.request<FleetTrafficSettings>('/settings/fleet-traffic', { signal }); }
+  saveFleetTrafficSettings(change: { enabled?: boolean; fine_seconds?: number }) {
+    return this.request<FleetTrafficSettings>('/settings/fleet-traffic', { method: 'PUT', headers: this.mutationHeaders(), body: JSON.stringify(change) });
   }
   saveStorageSettings(settings: StorageSettings): Promise<StorageStatus> { return this.request<StorageStatus>('/settings/storage', { method: 'PUT', headers: this.mutationHeaders(), body: JSON.stringify(settings) }); }
   getNotifications(): Promise<{items: StorageNotification[]}> { return this.request<{items: StorageNotification[]}>('/notifications'); }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -122,7 +123,7 @@ func (s *EnrollmentService) serveTokenHTTP(w http.ResponseWriter, r *http.Reques
 
 	s.issuedMu.Lock()
 	s.pruneIssuedLocked(now)
-	if existing, found := s.issued[key]; found {
+	if existing, found := s.issued[key]; found && s.Authority.ValidateEnrollmentToken(serverID, existing.token, now) == nil {
 		s.issuedMu.Unlock()
 		writeEnrollmentToken(w, http.StatusCreated, enrollmentTokenResponse{ServerID: existing.serverID, Token: existing.token, ExpiresAt: existing.expiresAt})
 		return
@@ -135,14 +136,14 @@ func (s *EnrollmentService) serveTokenHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	// Hold the mutex across IssueEnrollment so concurrent requests cannot both
 	// issue a token before the CA's server reservation becomes visible.
-	enrollment, err := s.Authority.IssueEnrollmentWithTTL(serverID, now, ttl)
+	enrollment, err := issueJoinEnrollment(r.Context(), s.Store, s.Authority, serverID, now, ttl)
 	if errors.Is(err, transport.ErrServerAlreadyEnrolled) && s.unusedIdentity(r.Context(), serverID) {
 		// An SSH installation mints the node certificate before it connects.
 		// If that installation failed, the certificate was never used; replace
 		// it so the server can still join with a command.
 		if revokeErr := s.Authority.RevokeServer(serverID); revokeErr == nil {
 			_ = s.Store.ResetNeverConnectedServer(r.Context(), serverID)
-			enrollment, err = s.Authority.IssueEnrollmentWithTTL(serverID, now, ttl)
+			enrollment, err = issueJoinEnrollment(r.Context(), s.Store, s.Authority, serverID, now, ttl)
 		}
 	}
 	if err != nil {
@@ -296,6 +297,17 @@ func serverIDForSuffix(path, suffix string) (contracts.ServerID, bool) {
 func enrollmentRequestHash(serverID contracts.ServerID, request enrollmentRequest) string {
 	sum := sha256.Sum256([]byte(string(serverID) + "\x00" + request.Token + "\x00" + request.IdempotencyKey))
 	return hex.EncodeToString(sum[:])
+}
+
+func issueJoinEnrollment(ctx context.Context, store *monitoring.Store, authority *transport.CertificateAuthority, id contracts.ServerID, now time.Time, ttl time.Duration) (transport.Enrollment, error) {
+	return authority.IssueEnrollmentIf(id, now, ttl, func() error {
+		if _, found, err := store.GetServer(ctx, id); err != nil {
+			return err
+		} else if !found {
+			return sql.ErrNoRows
+		}
+		return store.RequireServerAuthority(ctx, id)
+	})
 }
 
 func newEnrollmentJobID() string {

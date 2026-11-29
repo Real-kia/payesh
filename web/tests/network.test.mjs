@@ -14,6 +14,12 @@ test('shows zero traffic as zero and formats bytes per second as bits per second
   assert.equal(formatNetworkRate(1250000), '10.00 Mbit/s');
   assert.equal(formatNetworkRate(null), '—');
 });
+test('formats rates above 1,000 Mbit/s in Gbit/s', () => {
+  assert.equal(formatNetworkRate(124_875_000), '999.00 Mbit/s');
+  assert.equal(formatNetworkRate(125_000_000), '1000.00 Mbit/s');
+  assert.equal(formatNetworkRate(125_000_001), '1.00 Gbit/s');
+  assert.equal(formatNetworkRate(187_500_000), '1.50 Gbit/s');
+});
 test('uses observed duration for historical rates and hides incomplete buckets', () => {
   assert.equal(networkRollupRate({ coverage: 'complete', counter_delta: '6000', observed_seconds: 30 }), 200);
   assert.equal(networkRollupRate({ coverage: 'gap', counter_delta: '6000', observed_seconds: 30 }), null);

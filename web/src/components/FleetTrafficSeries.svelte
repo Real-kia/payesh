@@ -59,7 +59,9 @@
 
   const daily = $derived(range > 24);
   const fiveMinute = $derived((range < 24 || (mode === 'Bandwidth' && !daily)) && !!history?.five_minute_end && !!history.five_minutes?.length);
-  const interval = $derived(fiveMinute ? 5 * 60 * 1000 : hour);
+  const fineStep = $derived((history?.fine_seconds ?? 300) * 1000);
+  const interval = $derived(fiveMinute ? fineStep : hour);
+  const fineLabel = (duration: number) => duration === hour ? 'Hourly' : duration < 60000 ? `${duration / 1000}-second` : `${duration / 60000}-minute`;
   function bucketCoverage(timestamp: number): string | undefined {
     return view.coverage.get(timestamp);
   }
@@ -80,8 +82,12 @@
         buckets.push({ start, duration: hour, entry: hourlyPoints.get(start) });
       }
       if (fiveMinute) {
-        for (let start = fineStart; start < end; start += interval) {
-          buckets.push({ start, duration: interval, entry: finePoints.get(start) });
+        // Saved points keep their own length after the detail setting changes.
+        for (let start = fineStart; start < end;) {
+          const entry = finePoints.get(start);
+          const duration = (entry?.seconds ?? 300) * 1000;
+          buckets.push({ start, duration: entry ? duration : interval, entry });
+          start += entry ? duration : interval;
         }
       }
     }
@@ -108,7 +114,7 @@
         timestamps.push(timestamp);
         if (entry && (rx !== null || tx !== null)) {
           const measure = mode === 'Bandwidth' ? 'average' : 'total';
-          const resolution = fiveMinute ? `${duration === hour ? 'Hourly' : '5-minute'} ${measure} · ` : '';
+          const resolution = fiveMinute ? `${fineLabel(duration)} ${measure} · ` : '';
           coverage.set(timestamp, `${resolution}Servers recorded · In ${entry.download_servers}/${entry.server_count} · Out ${entry.upload_servers}/${entry.server_count}`);
         }
         networkRx.push(rx === null ? null : Number(rx) / divisor);
@@ -141,7 +147,9 @@
       networkRx.push(totals.download === null ? null : Number(totals.download));
       networkTx.push(totals.upload === null ? null : Number(totals.upload));
     }
-    return { data: { timestamps, networkRx, networkTx }, coverage, recorded, complete, recordedHours, recordedFiveMinutes, latest, savedLength,
+    const lengths = new Set(buckets.filter(({ duration, entry }) => duration !== hour && entry).map(({ duration }) => duration));
+    const fineLengths = lengths.size > 1 ? [...lengths].sort((a, b) => a - b).map(fineLabel).join(' and ') : fineLabel(lengths.values().next().value ?? interval);
+    return { data: { timestamps, networkRx, networkTx }, coverage, fineLengths, recorded, complete, recordedHours, recordedFiveMinutes, latest, savedLength,
       download: networkRx.some((value) => value !== null) ? download : null,
       upload: networkTx.some((value) => value !== null) ? upload : null };
   });
@@ -188,7 +196,7 @@
       {#if view.recorded || liveData}
         {#if view.recorded && (mode === 'Bandwidth' || range < 24)}
           {@const measure = mode === 'Bandwidth' ? 'averages' : 'totals'}
-          <p class="muted resolution">{#if fiveMinute}{view.recordedHours ? 'Hourly and 5-minute' : '5-minute'} {measure} · Times mark the end of each interval{:else if !daily}Hourly {measure} · Five-minute records appear as they are collected{:else}Hourly {measure}{/if}</p>
+          <p class="muted resolution">{#if fiveMinute}{view.recordedHours ? 'Hourly and detailed' : view.fineLengths} {measure} · Times mark the end of each interval{:else if !daily}Hourly {measure} · Detailed records appear as they are collected{:else}Hourly {measure}{/if}</p>
           {#if view.latest && (view.latest.download_servers < view.latest.server_count || view.latest.upload_servers < view.latest.server_count)}
             <p class="muted resolution">Latest recorded interval has partial coverage. Download includes {view.latest.download_servers}/{view.latest.server_count} servers and upload includes {view.latest.upload_servers}/{view.latest.server_count}.</p>
           {/if}
@@ -211,7 +219,7 @@
             <p role="alert">Could not load the chart. Reload the page to try again.</p>
           {/await}
         {/key}
-        {#if view.recorded}<p class="muted">{#if fiveMinute && view.recordedHours}{view.recordedHours} hourly and {view.recordedFiveMinutes} five-minute intervals have recorded data.{:else}{view.recorded} of {range * hour / interval} {fiveMinute ? 'five-minute intervals' : 'hours'} have recorded data.{/if} {view.complete} of those include download and upload from every {tag ? 'server with this tag' : 'server'} at the time of recording.</p>{/if}
+        {#if view.recorded}<p class="muted">{#if fiveMinute && (view.recordedHours || view.fineLengths.includes(' and '))}{view.recordedHours ? `${view.recordedHours} hourly and ` : ''}{view.recordedFiveMinutes} detailed intervals have recorded data.{:else}{view.recorded} of {range * hour / interval} {fiveMinute ? `${fineLabel(interval).replace('-', ' ')} intervals` : 'hours'} have recorded data.{/if} {view.complete} of those include download and upload from every {tag ? 'server with this tag' : 'server'} at the time of recording.</p>{/if}
       {:else if tag && (history.enabled || hasSavedTraffic)}
         <p class="muted">No traffic recorded for this tag in this range.</p>
       {:else if history.enabled}
