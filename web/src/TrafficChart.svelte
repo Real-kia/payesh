@@ -5,6 +5,7 @@
   import uPlot from 'uplot';
   import 'uplot/dist/uPlot.min.css';
   import { chartColors, areaFill, hoverValues } from './lib/chart';
+  import { chartTimeLabels } from './lib/chart-time';
 
   type NetworkData = { timestamps: number[]; networkRx?: (number | null)[]; networkTx?: (number | null)[] };
 
@@ -88,23 +89,15 @@
       axes: [
         {
           stroke: muted,
-          space: 70,
+          space: 60,
+          size: 50,
           ...(fleetMode ? {
             incrs: dailyBuckets ? [86400, 172800, 345600, 604800, 1209600, 2419200] : [300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 345600, 604800],
-            splits: (_u: uPlot, _axis: number, min: number, max: number, increment: number) => {
-              const ticks: number[] = [];
-              for (let tick = Math.ceil(min / increment) * increment; tick <= max; tick += increment) {
-                ticks.push(tick);
-              }
-              return ticks;
-            }
           } : {}),
           grid: { stroke: line, width: 1 },
           ticks: { show: false },
           font: '11px system-ui, -apple-system, Segoe UI, sans-serif',
-          values: (_u, values) => values.map((v) => new Date(Number(v) * 1000).toLocaleString([], dailyBuckets || (fleetMode === 'bandwidth' && daily)
-            ? { month: 'short', day: 'numeric', timeZone: chartTimezone }
-            : { hour: '2-digit', minute: '2-digit', timeZone: chartTimezone }))
+          values: (_u, values) => chartTimeLabels(values, chartTimezone, dailyBuckets || (fleetMode === 'bandwidth' && daily))
         },
         {
           stroke: muted,
