@@ -43,14 +43,14 @@ export function filterServers(servers: PreviewServer[], state: ServerFilterState
     });
 }
 
-export function loadFilter(key: string): ServerFilterState {
-  try {
-    const saved = JSON.parse(localStorage.getItem(`payesh.filter.${key}`) ?? 'null');
-    if (saved && typeof saved === 'object') return { ...defaultFilter, ...saved };
-  } catch { /* storage unavailable */ }
+/** Filters are deliberately not persisted: they reset when the page is left or reloaded. */
+export function freshFilter(): ServerFilterState {
   return { ...defaultFilter };
 }
 
-export function saveFilter(key: string, state: ServerFilterState): void {
-  try { localStorage.setItem(`payesh.filter.${key}`, JSON.stringify(state)); } catch { /* storage unavailable */ }
+/** Removes filters saved by older versions, which kept them across reloads. */
+export function clearSavedFilters(): void {
+  try {
+    for (const key of ['servers', 'monitoring']) localStorage.removeItem(`payesh.filter.${key}`);
+  } catch { /* storage unavailable */ }
 }

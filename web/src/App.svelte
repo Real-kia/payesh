@@ -34,7 +34,7 @@
   import { allAddresses, displayAddress, formatBytes, nodeVersionOf, stateLabel, sumNetworkRate } from './lib/format';
   import TagEditor from './components/TagEditor.svelte';
   import ServerToolbar from './components/ServerToolbar.svelte';
-  import { filterServers, loadFilter, saveFilter } from './lib/serverFilter';
+  import { clearSavedFilters, filterServers, freshFilter } from './lib/serverFilter';
   import { applyAppearance, loadAppearance, resolveTheme, saveAppearance, type Appearance } from './lib/appearance';
   import type { ConfirmOptions, DialogTone } from './lib/dialogs';
 
@@ -473,9 +473,10 @@
     servers = servers.map((server) => server.id === serverId ? { ...server, tags: saved.tags } : server);
   }
   $: displayServers = servers;
-  let serversFilter = loadFilter('servers');
-  if (!['name', 'urgency'].includes(serversFilter.sort)) serversFilter.sort = 'name';
-  $: saveFilter('servers', serversFilter);
+  let serversFilter = freshFilter();
+  clearSavedFilters();
+  // Leaving the Servers page drops its search and filters.
+  $: if (activePage !== 'servers') serversFilter = freshFilter();
   $: filteredServers = filterServers(displayServers, serversFilter);
   $: hubVersion = servers.find((server) => server.role !== 'node')?.version ?? '';
   $: attentionCount = displayServers.filter((server) => server.displayState !== 'healthy').length;

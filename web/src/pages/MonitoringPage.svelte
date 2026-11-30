@@ -3,7 +3,7 @@
   import ServerToolbar from '../components/ServerToolbar.svelte';
   import Pager from '../components/Pager.svelte';
   import LiveIndicator from '../components/LiveIndicator.svelte';
-  import { filterServers, loadFilter, saveFilter } from '../lib/serverFilter';
+  import { filterServers, freshFilter } from '../lib/serverFilter';
   import type { PreviewServer } from '../preview/fixtures';
 
   let { servers, timezone, onSelect, refreshing = false, updatedAt = null }: {
@@ -14,8 +14,7 @@
     updatedAt?: number | null;
   } = $props();
 
-  let filter = $state(loadFilter('monitoring'));
-  $effect(() => saveFilter('monitoring', filter));
+  let filter = $state(freshFilter());
   const visible = $derived(filterServers(servers, filter));
   const PAGE_SIZE = 24;
   let page = $state(0);
