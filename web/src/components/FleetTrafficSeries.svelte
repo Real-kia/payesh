@@ -161,8 +161,11 @@
     return recent.networkRx.some((value) => value !== null) || recent.networkTx.some((value) => value !== null) ? recent : undefined;
   });
 
+  // Live samples may fill the chart while recording is enabled, but never when it is off.
+  const chartLiveData = $derived(history?.enabled ? liveData : undefined);
+
   // Incoming samples take over after the last recorded interval with data.
-  const chartData = $derived(liveData ? {
+  const chartData = $derived(chartLiveData ? {
     timestamps: view.data.timestamps.slice(0, view.savedLength),
     networkRx: view.data.networkRx.slice(0, view.savedLength),
     networkTx: view.data.networkTx.slice(0, view.savedLength)
@@ -193,7 +196,7 @@
           {/if}
         </div>
       {/if}
-      {#if view.recorded || liveData}
+      {#if view.recorded || chartLiveData}
         {#if view.recorded && (mode === 'Bandwidth' || range < 24)}
           {@const measure = mode === 'Bandwidth' ? 'averages' : 'totals'}
           <p class="muted resolution">{#if fiveMinute}{view.recordedHours ? 'Hourly and detailed' : view.fineLengths} {measure} · Times mark the end of each interval{:else if !daily}Hourly {measure} · Detailed records appear as they are collected{:else}Hourly {measure}{/if}</p>
@@ -210,10 +213,10 @@
         {:else}
           <p class="muted resolution">Showing live rates. No recorded history is available for this range.</p>
         {/if}
-        {#if liveData}<p class="muted resolution">{view.recorded ? 'Solid lines show recorded averages. ' : ''}Dashed lines and end markers show live rates from connected servers.</p>{/if}
+        {#if chartLiveData}<p class="muted resolution">{view.recorded ? 'Solid lines show recorded averages. ' : ''}Dashed lines and end markers show live rates from connected servers.</p>{/if}
         {#key `${mode}-${range}-${timezone}-${theme}-${interval}`}
           {#await loadChart() then { default: TrafficChart }}
-            <TrafficChart data={chartData} {liveData} {timezone} fleetMode={mode === 'Traffic' ? 'traffic' : 'bandwidth'} {daily}
+            <TrafficChart data={chartData} liveData={chartLiveData} {timezone} fleetMode={mode === 'Traffic' ? 'traffic' : 'bandwidth'} {daily}
               bucketSeconds={interval / 1000} coverage={mode === 'Bandwidth' || !daily ? bucketCoverage : undefined} />
           {:catch}
             <p role="alert">Could not load the chart. Reload the page to try again.</p>
@@ -226,6 +229,8 @@
         <p class="muted">No traffic data is available for this range.</p>
       {:else if hasSavedTraffic}
         <p class="muted">No saved traffic in this range.</p>
+      {:else}
+        <p class="muted">No traffic history is available for this range. Turn on recording to build the chart.</p>
       {/if}
     {/if}
   </section>
