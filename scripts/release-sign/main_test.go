@@ -220,3 +220,62 @@ func TestSignRefusesExistingSignatureAndInsecureKey(t *testing.T) {
 // Kept as a function to make the test's trust check independent of wall-clock
 // expiration policy while avoiding a production time override in the signer.
 func timeNow() time.Time { return time.Now().UTC() }
+
+func TestSignPublishesDetachedIPTrafficManifests(t *testing.T) {
+	dir := t.TempDir()
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "signing.key")
+	if err := os.WriteFile(keyPath, private, 0600); err != nil {
+		t.Fatal(err)
+	}
+	release := canonicalManifest{
+		Format: "payesh.release.v1", Release: "0.9.25", MinCore: "0.9.24",
+		CreatedAt: timeValue{raw: "2026-12-01T00:00:00Z"}, SigningKeyID: "unavailable-local",
+	}
+	arches := []string{"amd64", "arm64"}
+	for _, arch := range arches {
+		release.Artifacts = append(release.Artifacts, artifact{
+			Name: "ip-traffic", OS: "linux", Arch: arch, SHA256: strings.Repeat("a", 64),
+			CompressedBytes: 10, UnpackedBytes: 15, URL: "https://example.invalid/ip-traffic-linux-" + arch + ".tar.gz",
+		})
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), prettyManifest(release), 0644); err != nil {
+		t.Fatal(err)
+	}
+	const keyID = "test-release-key"
+	if err := sign(dir, keyPath, keyID); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := trust.NewRegistry(trust.Anchor{KeyID: keyID, PublicKey: public})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, arch := range arches {
+		base := filepath.Join(dir, "ip-traffic-linux-"+arch)
+		body, err := os.ReadFile(base + ".manifest.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var manifest contracts.ModuleManifest
+		if err := json.Unmarshal(body, &manifest); err != nil {
+			t.Fatal(err)
+		}
+		if manifest.ModuleID != "ip-traffic" || manifest.Architecture != arch || manifest.MinCore != release.Release || manifest.SHA256 != release.Artifacts[i].SHA256 {
+			t.Fatalf("unexpected module manifest %+v", manifest)
+		}
+		signature, err := os.ReadFile(base + ".manifest.sig")
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonical, err := trust.Canonicalize(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := registry.Verify(keyID, canonical, strings.TrimSpace(string(signature)), timeNow()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

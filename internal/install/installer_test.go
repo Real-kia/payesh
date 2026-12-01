@@ -121,7 +121,7 @@ func TestInstallNodeIsRoleSelectiveAndIdempotent(t *testing.T) {
 	if got, want := strings.Join(first.Installed, ","), "payesh-agent,payesh-privd,payesh"; got != want {
 		t.Fatalf("installed=%q, want %q", got, want)
 	}
-	if strings.Join(first.Services, ",") != "payesh-agent" || services.start {
+	if strings.Join(first.Services, ",") != "payesh-privd,payesh-agent" || services.start {
 		t.Fatalf("unexpected services: %+v", first)
 	}
 	if _, err := os.Stat(filepath.Join(root, "usr/bin/payesh-server")); !errors.Is(err, os.ErrNotExist) {

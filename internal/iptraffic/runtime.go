@@ -28,6 +28,7 @@ type Backend interface {
 
 type RuntimeOptions struct {
 	Store       *monitoring.Store
+	Publish     func(context.Context, contracts.IPTrafficSnapshot) error
 	ServerID    contracts.ServerID
 	Backend     Backend
 	DiscoverIPs func() []string
@@ -37,6 +38,7 @@ type RuntimeOptions struct {
 
 type Runtime struct {
 	Store       *monitoring.Store
+	Publish     func(context.Context, contracts.IPTrafficSnapshot) error
 	ServerID    contracts.ServerID
 	Backend     Backend
 	DiscoverIPs func() []string
@@ -49,7 +51,7 @@ type Runtime struct {
 }
 
 func NewRuntime(options RuntimeOptions) (*Runtime, error) {
-	if options.Store == nil || !serverIDPattern.MatchString(string(options.ServerID)) {
+	if (options.Store == nil && options.Publish == nil) || !serverIDPattern.MatchString(string(options.ServerID)) {
 		return nil, errors.New("ip traffic runtime options are incomplete")
 	}
 	backend := options.Backend
@@ -69,6 +71,7 @@ func NewRuntime(options RuntimeOptions) (*Runtime, error) {
 	}
 	return &Runtime{
 		Store:       options.Store,
+		Publish:     options.Publish,
 		ServerID:    options.ServerID,
 		Backend:     backend,
 		DiscoverIPs: discover,
@@ -81,7 +84,7 @@ func NewRuntime(options RuntimeOptions) (*Runtime, error) {
 // Tick discovers all real local IPs, reconciles the owned nftables table if
 // the IP set changed, snapshots byte/packet counters, and persists observations.
 func (r *Runtime) Tick(ctx context.Context, now time.Time) error {
-	if r == nil || r.Store == nil || r.Backend == nil || r.DiscoverIPs == nil {
+	if r == nil || (r.Store == nil && r.Publish == nil) || r.Backend == nil || r.DiscoverIPs == nil {
 		return errors.New("ip traffic runtime is not configured")
 	}
 	if now.IsZero() {
@@ -99,7 +102,7 @@ func (r *Runtime) Tick(ctx context.Context, now time.Time) error {
 		}
 		r.generation = ""
 		r.tracker = NewTracker()
-		return r.Store.UpsertIPTrafficObservations(ctx, r.ServerID, nil)
+		return r.persist(ctx, now, nil)
 	}
 
 	generation := targetsGeneration(targets)
@@ -163,6 +166,13 @@ func (r *Runtime) Tick(ctx context.Context, now time.Time) error {
 		observations = append(observations, *obs)
 	}
 	sort.Slice(observations, func(i, j int) bool { return observations[i].IP < observations[j].IP })
+	return r.persist(ctx, now, observations)
+}
+
+func (r *Runtime) persist(ctx context.Context, now time.Time, observations []monitoring.IPTrafficObservation) error {
+	if r.Publish != nil {
+		return r.Publish(ctx, contracts.IPTrafficSnapshot{ObservedAt: now, Observations: observations})
+	}
 	return r.Store.UpsertIPTrafficObservations(ctx, r.ServerID, observations)
 }
 
@@ -194,7 +204,13 @@ func (r *Runtime) Stop(ctx context.Context) error {
 	defer r.mu.Unlock()
 	r.generation = ""
 	r.tracker = NewTracker()
-	return r.Backend.Remove(ctx)
+	if err := r.Backend.Remove(ctx); err != nil {
+		return err
+	}
+	if r.Publish != nil {
+		return r.persist(ctx, time.Now().UTC(), nil)
+	}
+	return nil
 }
 
 func targetsGeneration(targets []IPTarget) string {

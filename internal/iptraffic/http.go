@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Real-kia/payesh/internal/contracts"
 	"github.com/Real-kia/payesh/internal/monitoring"
@@ -67,7 +68,28 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serverID := contracts.ServerID(parts[0])
-	rows, err := s.Store.ListIPTrafficObservations(r.Context(), serverID)
+	var since time.Time
+	query := r.URL.Query()
+	now := time.Now()
+	if raw := query.Get("since"); raw != "" {
+		var err error
+		since, err = time.Parse(time.RFC3339, raw)
+		if err != nil || query.Has("window") || since.After(now) || since.Before(now.Add(-time.Hour)) {
+			writeError(w, http.StatusBadRequest, "invalid_since", "since must be an RFC3339 timestamp within the past hour and cannot be combined with window", false)
+			return
+		}
+	}
+	if window := query.Get("window"); window != "" {
+		switch window {
+		case "5m", "15m", "1h":
+			duration, _ := time.ParseDuration(window)
+			since = now.Add(-duration)
+		default:
+			writeError(w, http.StatusBadRequest, "invalid_window", "window must be 5m, 15m, or 1h", false)
+			return
+		}
+	}
+	rows, err := s.Store.QueryIPTrafficObservations(r.Context(), serverID, since)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "storage_error", "could not read ip traffic observations", true)
 		return

@@ -28,13 +28,14 @@ var actionPattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 // authenticated the TLS peer; acknowledgements are returned only after the
 // store transaction succeeds.
 type Hub struct {
-	Ports       *NodePorts
-	CA          *transport.CertificateAuthority
-	Store       *monitoring.Store
-	mu          sync.Mutex
-	connections map[contracts.ServerID]*Connection
-	observerMu  sync.RWMutex
-	observer    IngestionObserver
+	Ports          *NodePorts
+	CA             *transport.CertificateAuthority
+	Store          *monitoring.Store
+	mu             sync.Mutex
+	connections    map[contracts.ServerID]*Connection
+	observerMu     sync.RWMutex
+	observer       IngestionObserver
+	moduleArchives sync.Map
 }
 
 // IngestionObserver receives samples that were newly committed by the store,
@@ -602,4 +603,16 @@ func (c *Connection) NextJob(at ...time.Time) (contracts.ActionRequest, bool) {
 	}
 	c.stateMu.Unlock()
 	return contracts.ActionRequest{}, false
+}
+
+func (c *Connection) receiveIPTraffic(ctx context.Context, snapshot contracts.IPTrafficSnapshot, now time.Time) (bool, error) {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	if c.closed {
+		return false, ErrConnectionClosed
+	}
+	if _, err := c.hub.CA.Verify(c.certificatePEM, now); err != nil {
+		return false, err
+	}
+	return c.hub.Store.RecordNodeIPTrafficSnapshot(ctx, c.ServerID, snapshot, now)
 }

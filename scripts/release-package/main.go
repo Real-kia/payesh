@@ -7,6 +7,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"fmt"
 	"github.com/Real-kia/payesh/internal/contracts"
 	"github.com/Real-kia/payesh/internal/monitoring"
+	"github.com/Real-kia/payesh/internal/release"
 	"github.com/Real-kia/payesh/internal/updater"
 	"io"
 	"os"
@@ -166,7 +168,11 @@ func run(version, output, baseURL, created string, includeWeb bool, minimumCore 
 			}
 			archiveName := target.name + "-linux-" + arch + ".tar.gz"
 			archivePath := filepath.Join(releaseDir, archiveName)
-			built, err := archiveBinary(binary, target.name, archivePath, when)
+			entryName := target.name
+			if target.name == "ip-traffic" {
+				entryName = "bin/ip-traffic"
+			}
+			built, err := archiveBinary(binary, entryName, archivePath, when)
 			if err != nil {
 				return fmt.Errorf("archive %s: %w", target.name, err)
 			}
@@ -325,6 +331,15 @@ func build(root, packagePath, output, arch, version, node string) error {
 	ldflags := "-s -w -buildid= -X github.com/Real-kia/payesh/internal/version.Value=" + version
 	if node != "" {
 		ldflags += " -X github.com/Real-kia/payesh/internal/version.Node=" + node
+	}
+	keyID, publicKey := os.Getenv("PAYESH_RELEASE_SIGNING_KEY_ID"), os.Getenv("PAYESH_RELEASE_SIGNING_PUBLIC_KEY")
+	if keyID != "" || publicKey != "" {
+		decoded, err := base64.RawURLEncoding.DecodeString(publicKey)
+		if err != nil || len(decoded) != 32 || release.ValidateKeyID(keyID) != nil {
+			return errors.New("invalid module signing trust anchor")
+		}
+		ldflags += " -X github.com/Real-kia/payesh/internal/modules.ReleaseSigningKeyID=" + keyID
+		ldflags += " -X github.com/Real-kia/payesh/internal/modules.ReleaseSigningPublicKey=" + publicKey
 	}
 	cmd := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags="+ldflags, "-o", output, packagePath)
 	cmd.Dir = root

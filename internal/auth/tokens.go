@@ -582,7 +582,7 @@ func tokenAllows(p Principal, r *http.Request) bool {
 				return true
 			}
 			switch parts[1] {
-			case "metrics", "traffic", "logs", "processes":
+			case "metrics", "traffic", "logs", "processes", "ip-traffic":
 				return true
 			}
 		}
@@ -633,7 +633,7 @@ func tokenPermissionCategory(r *http.Request) string {
 			return TokenCategoryOperations
 		}
 		switch parts[1] {
-		case "metrics", "processes":
+		case "metrics", "processes", "ip-traffic":
 			return TokenCategoryMonitoring
 		case "logs":
 			return TokenCategoryLogs

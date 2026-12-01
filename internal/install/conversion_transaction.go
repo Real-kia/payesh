@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Real-kia/payesh/internal/privd"
 	"io"
 	"os"
 	"path/filepath"
@@ -88,6 +89,9 @@ func conversionPaths(init string) []string {
 	paths := []string{"/usr/bin/payesh-agent", "/usr/bin/payesh-privd", "/usr/bin/payesh", "/usr/bin/payesh-server", "/usr/bin/payesh-install", "/usr/share/payesh/web-assets", "/etc/payesh/payesh.env", "/etc/payesh-installation.json", "/var/lib/payesh/install-state.json", "/var/lib/payesh/node-identity.json", "/var/lib/payesh/hub-ca.pem"}
 	for _, name := range []string{"payesh-agent", "payesh-server", "payesh-privd"} {
 		paths = append(paths, servicePath("/", init, name))
+	}
+	if init == "systemd" {
+		paths = append(paths, privd.NodeModuleUnitPaths()...)
 	}
 	return paths
 }
@@ -298,10 +302,14 @@ func (tx *conversionTransaction) rollback(opts InstallOptions) error {
 	if remover == nil {
 		remover = commandServiceRemover{runner: chooseRunner(opts.CommandRunner)}
 	}
-	if err := remover.Remove(ctx, tx.root, tx.snapshot.Init, serviceNames("node"), true); err != nil {
+	if err := remover.Remove(ctx, tx.root, tx.snapshot.Init, serviceNames("node", tx.snapshot.Init), true); err != nil {
 		return fmt.Errorf("stop candidate services: %w", err)
 	}
 	for _, path := range conversionPaths(tx.snapshot.Init) {
+		present, captured := tx.snapshot.Present[path]
+		if !captured {
+			continue
+		}
 		if err := rejectConversionSymlinks(rooted(tx.root, path), tx.root); err != nil {
 			return err
 		}
@@ -311,7 +319,7 @@ func (tx *conversionTransaction) rollback(opts InstallOptions) error {
 		if _, err := removeOwnedPath(rooted(tx.root, path), tx.root); err != nil {
 			return err
 		}
-		if tx.snapshot.Present[path] {
+		if present {
 			if err := copyConversionPath(filepath.Join(tx.dir, "files", path), rooted(tx.root, path)); err != nil {
 				return err
 			}
@@ -323,7 +331,7 @@ func (tx *conversionTransaction) rollback(opts InstallOptions) error {
 	}
 	services := tx.snapshot.ActiveServices
 	if services == nil && (opts.Start || tx.snapshot.RestartOriginal) {
-		services = serviceNames(tx.snapshot.Role)
+		services = serviceNames(tx.snapshot.Role, tx.snapshot.Init)
 	}
 	if len(services) > 0 {
 		if err := manager.Apply(ctx, tx.root, tx.snapshot.Init, services, true); err != nil {
@@ -372,7 +380,7 @@ func RecoverConversion(root string, opts InstallOptions) error {
 		return errors.New("invalid conversion recovery scope")
 	}
 	allowedServices := map[string]bool{}
-	for _, service := range serviceNames(snapshot.Role) {
+	for _, service := range serviceNames(snapshot.Role, snapshot.Init) {
 		allowedServices[service] = true
 	}
 	seen := map[string]bool{}
@@ -383,6 +391,13 @@ func RecoverConversion(root string, opts InstallOptions) error {
 		seen[service] = true
 	}
 	paths := conversionPaths(snapshot.Init)
+	if snapshot.Init == "systemd" {
+		// Older conversion journals predate the node module units.
+		previousCount := len(paths) - len(privd.NodeModuleUnitPaths())
+		if len(snapshot.Present) == previousCount {
+			paths = paths[:previousCount]
+		}
+	}
 	if len(snapshot.Present) != len(paths) {
 		return errors.New("incomplete conversion recovery inventory")
 	}

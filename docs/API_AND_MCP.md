@@ -99,12 +99,31 @@ curl -H "Authorization: Bearer YOUR_TOKEN" https://payesh.example.com/api/v1/ser
 - Errors: `{"code": "...", "message": "...", "retryable": false}`.
 - Changes to versioned resources need `expected_revision` and an `idempotency_key`.
 
+### Node packages and IP traffic
+
+On a connected systemd node, use the existing server module lifecycle endpoints
+to install, enable, disable, or remove a signed package. Install and upgrade
+configure the root-owned helper and its agent socket automatically. For IP
+Traffic, select the GitHub package source for the deployed Payesh release and
+enable the module after installation. The node needs nftables.
+
+`GET /api/v1/servers` includes a `modules` map keyed by installed module ID.
+Each entry contains its version, state, and revision.
+
+`GET /api/v1/servers/{id}/ip-traffic?window=15m&sort=rate` ranks addresses by
+the average of their available continuous samples. Supported windows are
+`5m`, `15m`, and `1h`. You can also use an RFC3339 `since` value within
+the past hour. With no window, the API returns the latest snapshot. Counters
+remain cumulative as of each address's most recent sample in the selected window.
+
 ## Token rules
 
 - A token acts as its account, capped by the account's current permission.
   Read-only accounts can create read tokens only.
 - Categories: monitoring, logs, traffic, alerts, packages, operations,
   settings, updates. New tokens start at **None** everywhere.
+- **Monitoring** read access includes per-server IP traffic. Existing tokens
+  with the legacy `monitoring` action also have access for their allowed servers.
 - Server enrolment integrations need **Monitoring** read access to list servers
   and **Operations** write access to create and enrol them. A rejected bearer
   credential returns HTTP 401 with `invalid_token`. A valid token that lacks

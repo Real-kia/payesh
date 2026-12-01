@@ -180,14 +180,21 @@ type AgentClient struct {
 	RenewBefore  time.Duration
 	// ActionHandler executes authenticated typed jobs locally. The transport
 	// does not interpret action arguments as shell commands.
-	ActionHandler  func(context.Context, contracts.ActionRequest) contracts.ActionResponse
-	SamplingPolicy func(int)
+	ActionHandler       func(context.Context, contracts.ActionRequest) contracts.ActionResponse
+	ModuleActionHandler func(context.Context, contracts.ActionRequest, []byte) contracts.ActionResponse
+	moduleArchiveID     string
+	moduleArchive       []byte
+	moduleRunning       bool
+	SamplingPolicy      func(int)
 	// RelayPolicy receives the hub's relay configuration when the agent
 	// advertises RelayCapability.
 	RelayPolicy func(contracts.RelayPolicy)
 	// Addresses lists the node's interface addresses. It is called only when
 	// the hub asks for them, at most every addressCheckInterval.
-	Addresses func() []string
+	Addresses               func() []string
+	IPTrafficSnapshot       func() (contracts.IPTrafficSnapshot, error)
+	ipTrafficAccepted       bool
+	ipTrafficAcknowledgedAt time.Time
 	// addressState is per connection: what was last reported and when the
 	// interfaces were last read.
 	addressesSent    bool
@@ -278,6 +285,15 @@ func (a *AgentClient) session(ctx context.Context, ws *WebSocket, batches <-chan
 	readErr := make(chan error, 1)
 	go a.readIncoming(ctx, ws, incoming, readErr)
 	a.addressesSent = false
+	a.ipTrafficAccepted = false
+	a.moduleArchiveID, a.moduleArchive = "", nil
+	a.ipTrafficAcknowledgedAt = time.Time{}
+	var ipTrafficTicks <-chan time.Time
+	if a.IPTrafficSnapshot != nil {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		ipTrafficTicks = ticker.C
+	}
 	if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "hello", SentAt: time.Now().UTC(), Body: MustJSON(a.Hello)}); err != nil {
 		return err
 	}
@@ -329,6 +345,16 @@ func (a *AgentClient) session(ctx context.Context, ws *WebSocket, batches <-chan
 			}
 		case err := <-readErr:
 			return err
+		case <-ipTrafficTicks:
+			if a.ipTrafficAccepted {
+				snapshot, err := a.IPTrafficSnapshot()
+				now := time.Now().UTC()
+				if err == nil && snapshot.ObservedAt.After(a.ipTrafficAcknowledgedAt) && now.Sub(snapshot.ObservedAt) <= time.Minute {
+					if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "ip_traffic", SentAt: now, Body: MustJSON(snapshot)}); err != nil {
+						return err
+					}
+				}
+			}
 		case <-heartbeat.C:
 			if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "heartbeat", SentAt: time.Now().UTC(), Body: MustJSON(contracts.Heartbeat{ServerID: a.Identity.ServerID, SentAt: time.Now().UTC(), Health: "healthy"})}); err != nil {
 				return err
@@ -383,6 +409,12 @@ func (a *AgentClient) readIncoming(ctx context.Context, ws *WebSocket, incoming 
 func (a *AgentClient) handleIncoming(ctx context.Context, ws *WebSocket, message inboundEnvelope) error {
 	envelope := message.envelope
 	if envelope.Message == "hello_accepted" {
+		var features struct {
+			IPTraffic bool `json:"ip_traffic"`
+		}
+		if len(envelope.Body) > 0 && DecodeBody(envelope.Body, &features) == nil {
+			a.ipTrafficAccepted = features.IPTraffic
+		}
 		if a.previousURL != "" {
 			if err := a.SaveEndpoint(a.URL, ""); err != nil {
 				return err
@@ -398,6 +430,16 @@ func (a *AgentClient) handleIncoming(ctx context.Context, ws *WebSocket, message
 		}
 		return a.migrate(ctx, ws, migration.URL)
 	}
+	if envelope.Message == "ip_traffic_ack" {
+		var ack contracts.IPTrafficAcknowledgement
+		if DecodeBody(envelope.Body, &ack) == nil && ack.ObservedAt.After(a.ipTrafficAcknowledgedAt) {
+			a.ipTrafficAcknowledgedAt = ack.ObservedAt
+		}
+		return nil
+	}
+	if envelope.Message == "module_archive" {
+		return a.receiveModuleArchive(envelope)
+	}
 	if envelope.Message != "action_request" {
 		return nil
 	}
@@ -407,6 +449,9 @@ func (a *AgentClient) handleIncoming(ctx context.Context, ws *WebSocket, message
 	}
 	if envelope.Request != "" && request.RequestID != envelope.Request {
 		return errors.New("action request id mismatch")
+	}
+	if request.Action == contracts.ModuleLifecycleAction {
+		return a.runModuleAction(ctx, ws, request)
 	}
 	if request.Action == "core.update" {
 		// Core activation can restart this process and take several minutes.
@@ -514,7 +559,7 @@ func (a *AgentClient) renewOverWebSocket(ctx context.Context, ws *WebSocket, inc
 		case message := <-incoming:
 			envelope := message.envelope
 			if envelope.Request != requestID {
-				if envelope.Message == "action_request" || envelope.Message == "transport_migrate" || envelope.Message == "hello_accepted" {
+				if envelope.Message == "action_request" || envelope.Message == "transport_migrate" || envelope.Message == "hello_accepted" || envelope.Message == "module_archive" || envelope.Message == "ip_traffic_ack" {
 					if err := a.handleIncoming(ctx, ws, message); err != nil {
 						return NodeIdentity{}, err
 					}
@@ -705,7 +750,7 @@ func (a *AgentClient) replay(ctx context.Context, ws *WebSocket, incoming <-chan
 				return err
 			case message := <-incoming:
 				envelope := message.envelope
-				if envelope.Message == "action_request" || envelope.Message == "transport_migrate" || envelope.Message == "hello_accepted" {
+				if envelope.Message == "action_request" || envelope.Message == "transport_migrate" || envelope.Message == "hello_accepted" || envelope.Message == "module_archive" || envelope.Message == "ip_traffic_ack" {
 					if err := a.handleIncoming(ctx, ws, message); err != nil {
 						return err
 					}

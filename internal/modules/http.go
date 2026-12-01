@@ -146,6 +146,12 @@ func (s *Service) lifecycle(w http.ResponseWriter, r *http.Request, serverID con
 		}
 		return
 	}
+	if serverID != s.Manager.LocalServerID {
+		// The hub commits remote results and their replay records together
+		// before reporting the job complete.
+		writeModulesJSON(w, http.StatusOK, installation)
+		return
+	}
 	encoded, err := json.Marshal(installation)
 	if err != nil {
 		writeModulesError(w, http.StatusInternalServerError, "storage_error", "could not encode module result", true)
@@ -159,6 +165,9 @@ func (s *Service) lifecycle(w http.ResponseWriter, r *http.Request, serverID con
 }
 
 func (s *Service) runAction(r *http.Request, serverID contracts.ServerID, moduleID, action string, request lifecycleRequest) (contracts.ModuleInstallation, error) {
+	if serverID != s.Manager.LocalServerID {
+		return s.runRemoteAction(r.Context(), serverID, moduleID, action, request)
+	}
 	switch action {
 	case "install", "update":
 		if request.Source != nil {
@@ -171,9 +180,6 @@ func (s *Service) runAction(r *http.Request, serverID contracts.ServerID, module
 			}
 			if !found {
 				return contracts.ModuleInstallation{}, errors.New("server not found")
-			}
-			if s.Manager.LocalServerID != serverID || (server.Role != "standalone" && !(moduleID == ProcessModuleID && server.Role == "hub")) {
-				return contracts.ModuleInstallation{}, ErrModuleExecutorUnavailable
 			}
 			manifest, signature, archive, err := s.Sources.Load(r.Context(), *request.Source, moduleID, server.Architecture)
 			if err != nil {

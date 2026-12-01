@@ -345,6 +345,7 @@ func TestManagerRejectsManifestOmittingCatalogPrivilege(t *testing.T) {
 func TestManagerRejectsRemoteNodeWithoutExecutor(t *testing.T) {
 	manager, priv, server := testManager(t)
 	server.Role = "node"
+	manager.LocalServerID = "different-local-server"
 	if err := manager.Store.UpsertServer(context.Background(), server); err != nil {
 		t.Fatal(err)
 	}

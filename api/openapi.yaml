@@ -768,8 +768,17 @@ paths:
       operationId: getServerIPTraffic
       summary: Per-IP RX/TX byte totals and bandwidth rates ranked by usage
       security: [{ SessionCookie: [] }, { BearerAuth: [] }]
-      parameters: [{ name: sort, in: query, schema: { type: string, enum: [bytes, rate], default: bytes } }]
-      responses: { '200': { description: Per-IP traffic and bandwidth observations, content: { application/json: { schema: { $ref: '#/components/schemas/IPTrafficResponse' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      description: Requires Monitoring read access. Windowed responses average available continuous samples and include the latest observed totals for each IP in the window.
+      parameters:
+        - { name: sort, in: query, schema: { type: string, enum: [bytes, rate], default: bytes } }
+        - { name: window, in: query, description: 'Rate averaging window. Mutually exclusive with since.', schema: { type: string, enum: [5m, 15m, 1h] } }
+        - { name: since, in: query, description: 'Start of the rate averaging window within the past hour. Mutually exclusive with window.', schema: { type: string, format: date-time } }
+      responses:
+        '200': { description: Per-IP traffic and bandwidth observations, content: { application/json: { schema: { $ref: '#/components/schemas/IPTrafficResponse' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /releases:
     get:
       operationId: listReleases
@@ -1454,6 +1463,17 @@ components:
         can_delete: { type: boolean, description: Whether this record can be deleted from this installation }
         deletion_blocked_reason: { type: string, description: Explanation when deletion is protected }
         configuration_revision: { $ref: '#/components/schemas/DecimalUint64' }
+        modules:
+          type: object
+          nullable: true
+          description: Installed modules keyed by module ID on the server list. An empty map means no installed modules.
+          additionalProperties:
+            type: object
+            required: [version, state, revision]
+            properties:
+              version: { type: string }
+              state: { type: string, enum: [installed-disabled, enabled, updating, removing] }
+              revision: { $ref: '#/components/schemas/DecimalUint64' }
         country_code:
           type: string
           pattern: '^[A-Z]{2}$'

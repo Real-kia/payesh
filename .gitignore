@@ -82,3 +82,7 @@ web/.qa/
 
 # Local browser automation evidence
 .playwright-mcp/
+
+# Local source backups
+/cmd/.payesh-ip-traffic.swap/
+/internal/.iptraffic.swap/

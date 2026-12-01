@@ -123,14 +123,10 @@ func TestPackageSourceRejectsChangedArchive(t *testing.T) {
 func TestPackageSourceRejectsUnsupportedTargetsBeforeLoading(t *testing.T) {
 	for _, tc := range []struct {
 		name, role, moduleID string
-		nonlocal             bool
 	}{
-		{"node-process", "node", "process-monitoring", false},
-		{"nonlocal-hub-process", "hub", "process-monitoring", true},
-		{"nonlocal-standalone-process", "standalone", "process-monitoring", true},
-		{"hub-port-traffic", "hub", "port-traffic", false},
-		{"hub-cpu-controls", "hub", "cpu-controls", false},
-		{"hub-bandwidth-controls", "hub", "bandwidth-controls", false},
+		{"node-process", "node", "process-monitoring"},
+		{"nonlocal-hub-process", "hub", "process-monitoring"},
+		{"nonlocal-standalone-process", "standalone", "process-monitoring"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			service, _, server := newTestService(t)
@@ -138,9 +134,7 @@ func TestPackageSourceRejectsUnsupportedTargetsBeforeLoading(t *testing.T) {
 			if err := service.Store.UpsertServer(context.Background(), server); err != nil {
 				t.Fatal(err)
 			}
-			if tc.nonlocal {
-				service.Manager.LocalServerID = "different-local-server"
-			}
+			service.Manager.LocalServerID = "different-local-server"
 			source := PackageSource{Kind: "local", Location: filepath.Join(t.TempDir(), "missing.tar.gz")}
 			result := doJSON(t, service.Handler(), http.MethodPost, "/api/v1/servers/"+string(server.ID)+"/modules/"+tc.moduleID+"/install", lifecycleRequest{IdempotencyKey: "unsupported", Source: &source})
 			if result.Code != http.StatusServiceUnavailable {

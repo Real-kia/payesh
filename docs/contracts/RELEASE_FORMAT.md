@@ -142,6 +142,17 @@ PAYESH_RELEASE_KEY_ID=OWNER_SUPPLIED_KEY_ID
 The service reads this root-managed environment; it does not trust the panel's
 service-account-owned environment to select a key or enable preview mode.
 Protect the public anchor's parent directories against replacement as well.
+
+GitHub release publishing requires the `RELEASE_SIGNING_KEY` repository secret
+and the `RELEASE_SIGNING_KEY_ID` repository variable. The release workflow
+embeds the public verification key in the hub and node helper and publishes
+signed IP Traffic manifests for both Linux architectures.
+
+For a deliberately unsigned preview fleet, opt in on each target by setting
+`PAYESH_RELEASE_MODE=preview` and `PAYESH_ALLOW_PREVIEW_FLEET_UPDATES=1` in the
+root-managed worker environment. Restart the update worker after changing it.
+This opt-in allows the root worker to execute an unsigned release installer.
+Production mode continues to verify release signatures.
 Production key creation, custody, rotation/revocation and distribution remain
 the release owner's responsibilities; the repository provides no production
 private key or authoritative anchor. Until the owner publishes signed release

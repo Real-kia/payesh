@@ -506,24 +506,6 @@ CREATE TABLE IF NOT EXISTS port_traffic_observations (
   PRIMARY KEY (server_id, scope_id),
   FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS ip_traffic_observations (
-  server_id TEXT NOT NULL,
-  ip TEXT NOT NULL,
-  family TEXT NOT NULL,
-  rx_bytes TEXT NOT NULL,
-  tx_bytes TEXT NOT NULL,
-  rx_packets TEXT NOT NULL,
-  tx_packets TEXT NOT NULL,
-  rx_bps REAL NOT NULL DEFAULT 0,
-  tx_bps REAL NOT NULL DEFAULT 0,
-  generation TEXT NOT NULL,
-  observed_at TEXT NOT NULL,
-  continuity TEXT NOT NULL,
-  reason TEXT NOT NULL DEFAULT '',
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (server_id, ip),
-  FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
-);
 -- Redacted structured audit records. Policy transitions insert their audit
 -- row in the same SQLite transaction as the state change.
 CREATE TABLE IF NOT EXISTS audit_events (

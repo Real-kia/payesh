@@ -668,6 +668,11 @@ func (s *Store) CompleteActionJob(ctx context.Context, jobID, leaseToken string,
 	if storedLease != leaseToken {
 		return contracts.Job{}, ErrJobLeaseLost
 	}
+	if job.Action.Action == contracts.ModuleLifecycleAction {
+		if err := recordRemoteModuleResultTx(ctx, tx, *job.Action, &response, now); err != nil {
+			return contracts.Job{}, err
+		}
+	}
 	resultJSON, err := marshalActionResult(&response)
 	if err != nil {
 		return contracts.Job{}, err

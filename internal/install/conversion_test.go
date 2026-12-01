@@ -198,7 +198,7 @@ type failNodeStart struct{ calls [][]string }
 
 func (m *failNodeStart) Apply(_ context.Context, _, _ string, services []string, _ bool) error {
 	m.calls = append(m.calls, append([]string(nil), services...))
-	if len(services) == 1 {
+	if len(services) > 0 && services[0] == "payesh-privd" {
 		return errors.New("node startup failed")
 	}
 	return nil

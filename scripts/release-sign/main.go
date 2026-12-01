@@ -86,11 +86,21 @@ func main() {
 	flags := flag.NewFlagSet("release-sign", flag.ExitOnError)
 	dir := flags.String("dir", envOr("PAYESH_RELEASE_DIR", ""), "existing release directory to sign")
 	keyPath := flags.String("key", "", "operator-owned Ed25519 private key file (required)")
+	printPublic := flags.Bool("print-public-key", false, "print only the base64url Ed25519 verification key")
 	keyID := flags.String("key-id", "", "trusted release signing key ID (required)")
 	flags.Parse(os.Args[1:])
 	if flags.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "release-sign: positional arguments are not accepted; use -dir")
 		os.Exit(2)
+	}
+	if *printPublic {
+		key, err := release.ReadPrivateKey(*keyPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "release-sign:", err)
+			os.Exit(1)
+		}
+		fmt.Println(base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey)))
+		return
 	}
 	if err := sign(*dir, *keyPath, *keyID); err != nil {
 		fmt.Fprintln(os.Stderr, "release-sign:", err)
@@ -230,6 +240,18 @@ func sign(dir, keyPath, keyID string) error {
 	} else if m.DatabaseSchema != nil {
 		return errors.New("schema-declared releases require authenticated bootstrap checksum inventory")
 	}
+	moduleAssets, err := ipTrafficManifests(m, privateKey)
+	if err != nil {
+		return err
+	}
+	var writtenModuleAssets []string
+	defer func() {
+		if !complete {
+			for _, path := range writtenModuleAssets {
+				_ = os.Remove(path)
+			}
+		}
+	}()
 	canonical, err := trust.Canonicalize(m)
 	if err != nil {
 		return fmt.Errorf("canonicalize manifest: %w", err)
@@ -238,6 +260,13 @@ func sign(dir, keyPath, keyID string) error {
 	signatureB64 := base64.RawURLEncoding.EncodeToString(signature)
 	// Publish the updated manifest first, then the signature. If signature
 	// publication fails, restore the original unsigned manifest atomically.
+	for _, asset := range moduleAssets {
+		path := filepath.Join(releaseDir, asset.name)
+		if err := atomicWrite(path, asset.data, 0644, false); err != nil {
+			return err
+		}
+		writtenModuleAssets = append(writtenModuleAssets, path)
+	}
 	if len(reboundChecksums) > 0 {
 		if err := atomicWrite(filepath.Join(releaseDir, "SHA256SUMS"), reboundChecksums, 0644, true); err != nil {
 			return err

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Real-kia/payesh/internal/contracts"
@@ -101,6 +102,7 @@ func buildModuleInstallation(serverID contracts.ServerID, moduleID, version, sta
 // ErrModuleRevisionConflict rather than silently reordering two concurrent
 // lifecycle requests for the same module.
 func (s *Store) TransitionModuleInstallation(ctx context.Context, serverID contracts.ServerID, moduleID string, expectedRevision uint64, next contracts.ModuleInstallation) (contracts.ModuleInstallation, error) {
+	next.Revision = 0
 	return s.transitionModuleInstallation(ctx, serverID, moduleID, expectedRevision, next, "", "")
 }
 
@@ -111,10 +113,27 @@ func (s *Store) TransitionModuleInstallationAudited(ctx context.Context, serverI
 	if action == "" || result == "" {
 		return contracts.ModuleInstallation{}, errors.New("module audit action and result are required")
 	}
+	next.Revision = 0
 	return s.transitionModuleInstallation(ctx, serverID, moduleID, expectedRevision, next, action, result)
 }
 
 func (s *Store) transitionModuleInstallation(ctx context.Context, serverID contracts.ServerID, moduleID string, expectedRevision uint64, next contracts.ModuleInstallation, auditAction, auditResult string) (contracts.ModuleInstallation, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return contracts.ModuleInstallation{}, err
+	}
+	defer tx.Rollback()
+	installation, err := transitionModuleInstallationTx(ctx, tx, serverID, moduleID, expectedRevision, next, auditAction, auditResult, time.Now())
+	if err != nil {
+		return contracts.ModuleInstallation{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return contracts.ModuleInstallation{}, err
+	}
+	return installation, nil
+}
+
+func transitionModuleInstallationTx(ctx context.Context, tx *sql.Tx, serverID contracts.ServerID, moduleID string, expectedRevision uint64, next contracts.ModuleInstallation, auditAction, auditResult string, now time.Time) (contracts.ModuleInstallation, error) {
 	if !validStoreServerID(serverID) {
 		return contracts.ModuleInstallation{}, errors.New("server_id must be a bounded URL-safe identifier")
 	}
@@ -125,8 +144,13 @@ func (s *Store) transitionModuleInstallation(ctx context.Context, serverID contr
 		return contracts.ModuleInstallation{}, errors.New("module revision is exhausted")
 	}
 	next.ServerID, next.ModuleID = serverID, moduleID
-	next.Revision = expectedRevision + 1
-	next.UpdatedAt = time.Now().UTC()
+	if next.Revision == 0 {
+		next.Revision = expectedRevision + 1
+	}
+	if next.Revision <= expectedRevision || next.Revision > uint64(^uint64(0)>>1) {
+		return contracts.ModuleInstallation{}, ErrModuleRevisionConflict
+	}
+	next.UpdatedAt = now.UTC()
 	if err := next.Validate(); err != nil {
 		return contracts.ModuleInstallation{}, err
 	}
@@ -138,11 +162,6 @@ func (s *Store) transitionModuleInstallation(ctx context.Context, serverID contr
 		}
 		errorJSON = string(encoded)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return contracts.ModuleInstallation{}, err
-	}
-	defer tx.Rollback()
 	if err := requireServerCommandAuthorityTx(ctx, tx, serverID); err != nil {
 		return contracts.ModuleInstallation{}, err
 	}
@@ -169,9 +188,6 @@ WHERE module_installations.revision=?`,
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events ORDER BY occurred_at DESC,id DESC LIMIT -1 OFFSET ?)`, MaxAuditEvents); err != nil {
-		return contracts.ModuleInstallation{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return contracts.ModuleInstallation{}, err
 	}
 	return next, nil
@@ -206,5 +222,94 @@ func (s *Store) SaveModuleLifecycleRequest(ctx context.Context, serverID contrac
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO module_lifecycle_requests(server_id,module_id,idempotency_key,request_hash,result_json,created_at) VALUES(?,?,?,?,?,?)`,
 		string(serverID), moduleID, idempotencyKey, requestHash, string(resultJSON), FormatPersistedTime(time.Now()))
+	return err
+}
+
+func (s *Store) populateServerModules(ctx context.Context, servers []contracts.Server) error {
+	if len(servers) == 0 {
+		return nil
+	}
+	ids := make([]any, 0, len(servers))
+	byID := make(map[contracts.ServerID]map[string]contracts.ServerModule, len(servers))
+	for i := range servers {
+		server := &servers[i]
+		server.Modules = make(map[string]contracts.ServerModule)
+		ids = append(ids, server.ID)
+		byID[server.ID] = server.Modules
+	}
+	placeholders := strings.Repeat("?,", len(ids)-1) + "?"
+	rows, err := s.readDB().QueryContext(ctx, `SELECT server_id,module_id,version,state,revision FROM module_installations WHERE server_id IN (`+placeholders+`) AND state IN ('installed-disabled','enabled','updating','removing')`, ids...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var serverID contracts.ServerID
+		var moduleID string
+		var module contracts.ServerModule
+		if err := rows.Scan(&serverID, &moduleID, &module.Version, &module.State, &module.Revision); err != nil {
+			return err
+		}
+		byID[serverID][moduleID] = module
+	}
+	return rows.Err()
+}
+
+// recordRemoteModuleResultTx commits the node's lifecycle revision and its
+// successful API replay record together with the WebSocket job result.
+func recordRemoteModuleResultTx(ctx context.Context, tx *sql.Tx, action contracts.ActionRequest, response *contracts.ActionResponse, now time.Time) error {
+	if response.Module == nil && !response.Accepted {
+		return nil
+	}
+	var args contracts.ModuleLifecycleActionArgs
+	if err := json.Unmarshal(action.Arguments, &args); err != nil {
+		return err
+	}
+	next := response.Module
+	if next == nil || next.ServerID != action.TargetServerID || next.ModuleID != action.Target || next.Validate() != nil ||
+		next.Revision <= args.Revision || len(args.RequestHash) != 64 || len(args.Key) == 0 || len(args.Key) > 128 {
+		return errors.New("invalid remote module result")
+	}
+	switch args.Operation {
+	case "install", "update", "enable", "disable", "remove":
+	default:
+		return errors.New("invalid remote module operation")
+	}
+
+	var recordedHash, recordedJSON string
+	err := tx.QueryRowContext(ctx, `SELECT request_hash,result_json FROM module_lifecycle_requests WHERE server_id=? AND module_id=? AND idempotency_key=?`, next.ServerID, next.ModuleID, args.Key).Scan(&recordedHash, &recordedJSON)
+	if err == nil {
+		if recordedHash != args.RequestHash {
+			return errors.New("remote module idempotency conflict")
+		}
+		// A concurrent retry delivered the same successful operation.
+		return json.Unmarshal([]byte(recordedJSON), next)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	outcome := "failure"
+	if response.Accepted {
+		outcome = "success"
+	}
+	updated, err := transitionModuleInstallationTx(ctx, tx, next.ServerID, next.ModuleID, args.Revision, *next, "module."+args.Operation, outcome, now)
+	if errors.Is(err, ErrModuleRevisionConflict) {
+		response.Accepted = false
+		response.Module = nil
+		response.Error = &contracts.Error{Code: "module_revision_conflict", Message: "module state changed before the node result was committed"}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	response.Module = &updated
+	if !response.Accepted {
+		return nil
+	}
+	result, err := json.Marshal(updated)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO module_lifecycle_requests(server_id,module_id,idempotency_key,request_hash,result_json,created_at) VALUES(?,?,?,?,?,?)`, updated.ServerID, updated.ModuleID, args.Key, args.RequestHash, string(result), FormatPersistedTime(now))
 	return err
 }

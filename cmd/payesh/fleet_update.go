@@ -41,7 +41,8 @@ func runFleetUpdateWithHooks(ctx context.Context, dir string, req webupdate.Requ
 		if err != nil {
 			return policy, err
 		}
-		if !strings.HasPrefix(req.JobID, "web-local-") && policy.mode != "production" {
+		previewOptIn := policy.mode == "preview" && os.Getenv("PAYESH_ALLOW_PREVIEW_FLEET_UPDATES") == "1"
+		if !strings.HasPrefix(req.JobID, "web-local-") && policy.mode != "production" && !previewOptIn {
 			return policy, &webupdate.StageError{Stage: "trust", Err: errors.New("remote fleet updates require production release authentication; preview mode refused")}
 		}
 		return policy, nil
@@ -50,6 +51,11 @@ func runFleetUpdateWithHooks(ctx context.Context, dir string, req webupdate.Requ
 		var services []string
 		if role == "node" {
 			services = []string{"payesh-agent"}
+			if init == "systemd" {
+				if _, err := os.Stat("/etc/systemd/system/payesh-privd.service"); err == nil {
+					services = append([]string{"payesh-privd"}, services...)
+				}
+			}
 		} else if role == "hub" || role == "standalone" {
 			services = []string{"payesh-agent", "payesh-server"}
 		} else {

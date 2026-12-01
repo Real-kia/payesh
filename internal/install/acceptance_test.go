@@ -92,7 +92,7 @@ func TestDisposableInstallUpgradeRecoveryUninstallAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("safe uninstall: %v", err)
 	}
-	if !removed.DataPreserved || !remover.stop || !reflect.DeepEqual(remover.services, []string{"payesh-agent"}) {
+	if !removed.DataPreserved || !remover.stop || !reflect.DeepEqual(remover.services, []string{"payesh-privd", "payesh-agent"}) {
 		t.Fatalf("uninstall did not preserve data/stop exact service: %+v remover=%+v", removed, remover)
 	}
 	for _, path := range []string{"usr/bin/payesh-agent", "usr/bin/payesh-privd", "usr/bin/payesh", "etc/systemd/system/payesh-agent.service"} {

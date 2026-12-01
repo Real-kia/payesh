@@ -1478,7 +1478,16 @@ func (s *Store) QueryScopedServerPage(ctx context.Context, limit int, cursor str
 		}
 		page.Items = append(page.Items, s.withDeletionPolicy(server))
 	}
-	return page, rows.Err()
+	if err := rows.Err(); err != nil {
+		return ServerPage{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return ServerPage{}, err
+	}
+	if err := s.populateServerModules(ctx, page.Items); err != nil {
+		return ServerPage{}, err
+	}
+	return page, nil
 }
 
 func encodeServerCursor(cursor serverCursor) string {
@@ -3446,6 +3455,12 @@ func (s *Store) Prune(ctx context.Context, now time.Time, policy RetentionPolicy
 		policy.MetadataMaxRows = DefaultMetadataMaxRows
 	}
 	var stats PruneStats
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE kind='module-action' AND expires_at<?`, FormatPersistedTime(now.Add(-time.Hour))); err != nil {
+		return stats, err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM ip_traffic_history WHERE observed_at<?`, FormatPersistedTime(now.Add(-time.Hour))); err != nil {
+		return stats, err
+	}
 	for i := 0; i < 100; i++ {
 		cutoff := FormatPersistedTime(now.Add(-policy.FullResolutionAge))
 		tx, err := s.db.BeginTx(ctx, nil)

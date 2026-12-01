@@ -1,6 +1,7 @@
 package privd
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,15 +28,17 @@ type ModuleSpec struct {
 // Config controls the root-owned helper. Modules must be explicitly listed;
 // an unknown module ID is rejected before any filesystem or service action.
 type Config struct {
-	SocketPath string
-	ModuleRoot string
-	Modules    map[string]ModuleSpec
-	RunCommand func(context.Context, string, ...string) error
+	SocketPath    string
+	ModuleRoot    string
+	Modules       map[string]ModuleSpec
+	RunCommand    func(context.Context, string, ...string) error
+	NodeLifecycle func(context.Context, contracts.ActionRequest, contracts.ModuleLifecycleActionArgs, []byte) contracts.ActionResponse
 }
 
 type Server struct {
-	config Config
-	mu     sync.Mutex
+	config   Config
+	mu       sync.Mutex
+	moduleMu sync.Mutex
 }
 
 func NewServer(config Config) (*Server, error) {
@@ -110,9 +113,14 @@ func (s *Server) handle(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(maxDeadline))
 	var request contracts.ActionRequest
-	decoder := json.NewDecoder(io.LimitReader(conn, maxRequestBytes))
-	if err := decoder.Decode(&request); err != nil {
+	reader := bufio.NewReaderSize(conn, maxRequestBytes)
+	line, err := reader.ReadSlice('\n')
+	if err != nil || json.Unmarshal(line, &request) != nil {
 		s.writeResponse(conn, contracts.ActionResponse{Accepted: false, Error: helperError("invalid_request", "request is invalid")})
+		return
+	}
+	if s.config.NodeLifecycle != nil {
+		s.handleNodeModule(conn, reader, request)
 		return
 	}
 	response := contracts.ActionResponse{RequestID: request.RequestID}
@@ -135,7 +143,7 @@ func (s *Server) handle(conn net.Conn) {
 	// Serialize privileged transitions. A stop racing a start can otherwise
 	// leave systemd and the durable module state describing different worlds.
 	s.mu.Lock()
-	err := s.invoke(context.Background(), invocation)
+	err = s.invoke(context.Background(), invocation)
 	s.mu.Unlock()
 	if err != nil {
 		response.Error = helperError("module_invoke_failed", err.Error())

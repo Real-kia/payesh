@@ -108,6 +108,8 @@ func serveNodeWebSocket(ctx context.Context, ws *transport.WebSocket, hub *Hub, 
 	defer func() {
 		if dispatchCancel != nil {
 			dispatchCancel()
+			// Unblock a writer if the peer left during a package transfer.
+			_ = ws.Close()
 			<-dispatchDone
 		}
 		if connection != nil {
@@ -162,7 +164,7 @@ func serveNodeWebSocket(ctx context.Context, ws *transport.WebSocket, hub *Hub, 
 			}
 			for _, capability := range hello.Capabilities {
 				if capability == transport.MigrationCapability {
-					if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "hello_accepted", SentAt: time.Now().UTC()}); err != nil {
+					if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "hello_accepted", SentAt: time.Now().UTC(), Body: transport.MustJSON(map[string]bool{"ip_traffic": connection.supports(contracts.IPTrafficCapability)})}); err != nil {
 						return
 					}
 					break
@@ -257,6 +259,22 @@ func serveNodeWebSocket(ctx context.Context, ws *transport.WebSocket, hub *Hub, 
 				_ = hub.Store.RecordServerAddresses(writeCtx, connection.ServerID, reported.Addresses)
 				cancel()
 			}
+		case "ip_traffic":
+			if connection == nil || !connection.supports(contracts.IPTrafficCapability) {
+				return
+			}
+			var snapshot contracts.IPTrafficSnapshot
+			now := time.Now().UTC()
+			if err := transport.DecodeBody(envelope.Body, &snapshot); err != nil {
+				continue
+			}
+			accepted, err := connection.receiveIPTraffic(ctx, snapshot, now)
+			if err == nil && accepted {
+				ack := contracts.IPTrafficAcknowledgement{ObservedAt: snapshot.ObservedAt}
+				if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "ip_traffic_ack", SentAt: now, Body: transport.MustJSON(ack)}); err != nil {
+					return
+				}
+			}
 		case "action_response":
 			if connection == nil {
 				return
@@ -346,6 +364,11 @@ func dispatchNodeJobs(ctx context.Context, ws *transport.WebSocket, hub *Hub, co
 			// A delivered job may have a successor; look again on the next tick.
 			lastLease = time.Time{}
 			connection.rememberLease(lease)
+			if lease.Action.Action == contracts.ModuleLifecycleAction {
+				if err := hub.sendModuleArchive(ws, lease.Action); err != nil {
+					return
+				}
+			}
 			if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "action_request", Request: lease.Action.RequestID, SentAt: now.UTC(), Body: transport.MustJSON(lease.Action)}); err != nil {
 				// The lease remains durable until expiry; a reconnect can reclaim
 				// it and idempotency protects a node that completed before the

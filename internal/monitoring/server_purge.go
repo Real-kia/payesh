@@ -17,7 +17,7 @@ const purgeChunkRows = 5000
 
 // purgeTables are the high-volume rowid tables owned by a server. Everything
 // else is small and left to the foreign-key cascade of the final delete.
-var purgeTables = []string{"metric_rollups", "metric_samples", "log_entries", "port_traffic_observations", "ip_traffic_observations"}
+var purgeTables = []string{"metric_rollups", "metric_samples", "log_entries", "port_traffic_observations", "ip_traffic_observations", "ip_traffic_history"}
 
 func (s *Store) isDeleting(id string) bool {
 	_, ok := s.deleting.Load(id)

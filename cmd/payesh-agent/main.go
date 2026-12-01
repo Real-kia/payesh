@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/signal"
@@ -176,14 +177,18 @@ func main() {
 			fmt.Fprintln(os.Stderr, "open sample spool:", err)
 			os.Exit(1)
 		}
-		capabilities := []string{"metrics", "traffic", "sampling-policy", transport.MigrationCapability, transport.RelayCapability, transport.AddressesCapability, version.NodeCapabilityPrefix + version.NodeVersion()}
+		capabilities := []string{"metrics", "traffic", "sampling-policy", transport.MigrationCapability, transport.RelayCapability, transport.AddressesCapability, contracts.IPTrafficCapability, version.NodeCapabilityPrefix + version.NodeVersion()}
 		// The relay costs nothing until the hub makes this node a relay.
 		relay := &netproxy.RelayListener{}
 		var actionHandler func(context.Context, contracts.ActionRequest) contracts.ActionResponse
+		var moduleActionHandler func(context.Context, contracts.ActionRequest, []byte) contracts.ActionResponse
 		if socket := strings.TrimSpace(*privdSocket); socket != "" {
 			capabilities = append(capabilities, "actions")
 			helper := privd.Client{SocketPath: socket}
 			actionHandler = helper.Execute
+			moduleActionHandler = helper.ExecuteModule
+			capabilities = append(capabilities, contracts.NodeModulesCapability)
+			capabilities = append(capabilities, privd.NodeModuleCapabilities(*root)...)
 		}
 		if webupdate.Supported(*root) {
 			capabilities = append(capabilities, "actions", "core-update")
@@ -191,13 +196,17 @@ func main() {
 		}
 		client := &transport.AgentClient{
 			URL: configuredTransport.URL, Identity: configuredNodeIdentity, IdentityPath: configuredTransport.IdentityFile, TrustPEM: trustPEM, Spool: spool,
-			Hello:          contracts.Hello{Version: version.Value, ProtocolMin: contracts.ProtocolVersion, ProtocolMax: contracts.ProtocolVersion, Architecture: runtime.GOARCH, Platform: runtime.GOOS, Capabilities: capabilities},
-			ActionHandler:  actionHandler,
-			SamplingPolicy: func(seconds int) { hubSampleSeconds.Store(int64(seconds)) },
-			RelayPolicy:    func(policy contracts.RelayPolicy) { applyRelayPolicy(relay, policy) },
-			Addresses:      monitoring.LocalInterfaceAddresses,
-			Proxy:          hubProxy,
-			Logf:           func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) },
+			Hello:               contracts.Hello{Version: version.Value, ProtocolMin: contracts.ProtocolVersion, ProtocolMax: contracts.ProtocolVersion, Architecture: runtime.GOARCH, Platform: runtime.GOOS, Capabilities: capabilities},
+			ActionHandler:       actionHandler,
+			ModuleActionHandler: moduleActionHandler,
+			SamplingPolicy:      func(seconds int) { hubSampleSeconds.Store(int64(seconds)) },
+			RelayPolicy:         func(policy contracts.RelayPolicy) { applyRelayPolicy(relay, policy) },
+			Addresses:           monitoring.LocalInterfaceAddresses,
+			IPTrafficSnapshot: func() (contracts.IPTrafficSnapshot, error) {
+				return readIPTrafficSnapshot(filepath.Join(*root, "run/payesh", "ip-traffic-"+string(configuredNodeIdentity.ServerID)+".json"))
+			},
+			Proxy: hubProxy,
+			Logf:  func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) },
 		}
 		transportBatches = make(chan contracts.SampleBatch, 1)
 		done := make(chan error, 1)
@@ -363,4 +372,15 @@ func (l *rateLimitedLog) report(format string, args ...any) {
 	}
 	l.last = time.Now()
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}
+
+func readIPTrafficSnapshot(path string) (contracts.IPTrafficSnapshot, error) {
+	var snapshot contracts.IPTrafficSnapshot
+	file, err := os.Open(path)
+	if err != nil {
+		return snapshot, err
+	}
+	defer file.Close()
+	err = json.NewDecoder(io.LimitReader(file, 64<<10)).Decode(&snapshot)
+	return snapshot, err
 }

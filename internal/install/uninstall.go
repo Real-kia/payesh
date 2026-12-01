@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Real-kia/payesh/internal/privd"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,7 +56,7 @@ func Uninstall(ctx context.Context, opts UninstallOptions) (UninstallResult, err
 	if init == "unknown" && role != "cli-only" {
 		return UninstallResult{}, &UnsupportedError{Reason: "no supported init system was detected"}
 	}
-	services := serviceNames(role)
+	services := serviceNames(role, init)
 	result := UninstallResult{Role: role, Init: init, DataPreserved: !opts.RemoveData}
 	if opts.Stop && len(services) > 0 {
 		remover := opts.ServiceRemover
@@ -78,10 +79,18 @@ func Uninstall(ctx context.Context, opts UninstallOptions) (UninstallResult, err
 	for _, service := range services {
 		paths = append(paths, servicePath(root, init, service))
 	}
+	if role == "node" && init == "systemd" {
+		for _, path := range privd.NodeModuleUnitPaths() {
+			paths = append(paths, rooted(root, path))
+		}
+	}
 	for _, name := range pArtifacts(role) {
 		paths = append(paths, artifactDestination(root, name))
 	}
 	if opts.RemoveData {
+		if role == "node" && init == "systemd" {
+			paths = append(paths, rooted(root, privd.NodeStateDir))
+		}
 		paths = append(paths, rooted(root, dataDir), rooted(root, configDir), rooted(root, logDir))
 	}
 	if opts.RemoveInstaller {

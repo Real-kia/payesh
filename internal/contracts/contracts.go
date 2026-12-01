@@ -60,7 +60,15 @@ type Server struct {
 	// Addresses are every address known for the server: the configured
 	// address, the address it connects from, and the addresses its node
 	// reports on its own interfaces.
-	Addresses []string `json:"addresses,omitempty"`
+	Addresses []string                `json:"addresses,omitempty"`
+	Modules   map[string]ServerModule `json:"modules"`
+}
+
+// ServerModule summarizes a deployed module on the server list.
+type ServerModule struct {
+	Version  string      `json:"version"`
+	State    ModuleState `json:"state"`
+	Revision uint64      `json:"revision,string"`
 }
 
 // NodeAddresses lists the addresses on a node's interfaces. Agents send it
@@ -942,11 +950,12 @@ type CoreUpdateResult struct {
 }
 
 type ActionResponse struct {
-	RequestID  string            `json:"request_id"`
-	Accepted   bool              `json:"accepted"`
-	Revision   uint64            `json:"revision,string"`
-	Error      *Error            `json:"error,omitempty"`
-	CoreUpdate *CoreUpdateResult `json:"core_update,omitempty"`
+	RequestID  string              `json:"request_id"`
+	Accepted   bool                `json:"accepted"`
+	Revision   uint64              `json:"revision,string"`
+	Error      *Error              `json:"error,omitempty"`
+	CoreUpdate *CoreUpdateResult   `json:"core_update,omitempty"`
+	Module     *ModuleInstallation `json:"module,omitempty"`
 }
 
 // Validate checks the transport-independent action envelope. The hub applies

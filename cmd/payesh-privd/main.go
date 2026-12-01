@@ -15,17 +15,25 @@ import (
 func main() {
 	socket := flag.String("socket", envOr("PAYESH_PRIVD_SOCKET", privd.DefaultSocketPath), "permission-controlled helper Unix socket")
 	moduleRoot := flag.String("module-root", envOr("PAYESH_MODULE_ROOT", "/var/lib/payesh/modules"), "root containing activated module releases")
+	node := flag.Bool("node", false, "manage signed modules on an enrolled node")
 	flag.Parse()
 	modules, err := configuredModules()
 	if err != nil {
 		fatal(err)
 	}
-	server, err := privd.NewServer(privd.Config{SocketPath: *socket, ModuleRoot: *moduleRoot, Modules: modules})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	config := privd.Config{SocketPath: *socket, ModuleRoot: *moduleRoot, Modules: modules}
+	if *node {
+		if err := runNodeHelper(ctx, config); err != nil && ctx.Err() == nil {
+			fatal(err)
+		}
+		return
+	}
+	server, err := privd.NewServer(config)
 	if err != nil {
 		fatal(err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if err := server.ListenAndServe(ctx); err != nil && ctx.Err() == nil {
 		fatal(err)
 	}

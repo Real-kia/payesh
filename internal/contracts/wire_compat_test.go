@@ -37,7 +37,23 @@ var wireTypes = map[string]reflect.Type{
 
 // wireAdditions lists wire keys added since the baseline, with the mechanism
 // that keeps older peers working. Format: "Type.path" -> reason.
-var wireAdditions = map[string]string{}
+const moduleLifecycleWireGate = "only returned for a module.lifecycle request sent by a hub that knows the extension"
+
+var wireAdditions = map[string]string{
+	"ActionResponse.module":                      moduleLifecycleWireGate,
+	"ActionResponse.module.error":                moduleLifecycleWireGate,
+	"ActionResponse.module.error.code":           moduleLifecycleWireGate,
+	"ActionResponse.module.error.correlation_id": moduleLifecycleWireGate,
+	"ActionResponse.module.error.fields":         moduleLifecycleWireGate,
+	"ActionResponse.module.error.message":        moduleLifecycleWireGate,
+	"ActionResponse.module.error.retryable":      moduleLifecycleWireGate,
+	"ActionResponse.module.module_id":            moduleLifecycleWireGate,
+	"ActionResponse.module.revision":             moduleLifecycleWireGate,
+	"ActionResponse.module.server_id":            moduleLifecycleWireGate,
+	"ActionResponse.module.state":                moduleLifecycleWireGate,
+	"ActionResponse.module.updated_at":           moduleLifecycleWireGate,
+	"ActionResponse.module.version":              moduleLifecycleWireGate,
+}
 
 func wireKeys(t reflect.Type, prefix string, out map[string]bool, seen map[reflect.Type]bool) {
 	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Map {

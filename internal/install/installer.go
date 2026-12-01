@@ -246,7 +246,7 @@ func Install(ctx context.Context, opts InstallOptions) (result InstallResult, in
 	if converting {
 		restartOriginal := opts.Start
 		originalActive := []string{}
-		for _, service := range serviceNames(state.Role) {
+		for _, service := range serviceNames(state.Role, state.Init) {
 			if opts.ServiceActive != nil {
 				active, err := opts.ServiceActive(ctx, root, state.Init, service)
 				if err != nil {
@@ -283,7 +283,7 @@ func Install(ctx context.Context, opts InstallOptions) (result InstallResult, in
 		}
 
 		if root != "/" && opts.ServiceActive == nil && opts.Start {
-			originalActive = serviceNames(state.Role)
+			originalActive = serviceNames(state.Role, state.Init)
 		}
 		conversionTx, err = beginConversion(root, state, restartOriginal)
 		if err != nil {
@@ -313,7 +313,7 @@ func Install(ctx context.Context, opts InstallOptions) (result InstallResult, in
 		if remover == nil {
 			remover = commandServiceRemover{runner: chooseRunner(opts.CommandRunner)}
 		}
-		if err := remover.Remove(ctx, root, state.Init, serviceNames(state.Role), true); err != nil {
+		if err := remover.Remove(ctx, root, state.Init, serviceNames(state.Role, state.Init), true); err != nil {
 			return InstallResult{Preflight: p}, fmt.Errorf("stop old hub services: %w", err)
 		}
 	}
@@ -430,7 +430,7 @@ func Install(ctx context.Context, opts InstallOptions) (result InstallResult, in
 	if err := writeRootInstallationScope(root, role, p.Init); err != nil {
 		return result, fmt.Errorf("write protected installation scope: %w", err)
 	}
-	services := serviceNames(role)
+	services := serviceNames(role, p.Init)
 	result.Services = append([]string(nil), services...)
 	if len(services) > 0 {
 		listen := strings.TrimSpace(opts.Listen)
@@ -449,6 +449,11 @@ func Install(ctx context.Context, opts InstallOptions) (result InstallResult, in
 		}
 		if err := installServiceDefinitions(root, p.Init, definitions, listen); err != nil {
 			return result, fmt.Errorf("install service definitions: %w", err)
+		}
+		if role == "node" && p.Init == "systemd" {
+			if err := installNodeModuleUnits(root); err != nil {
+				return result, fmt.Errorf("install node module units: %w", err)
+			}
 		}
 		if opts.Start {
 			manager := opts.ServiceManager
@@ -789,11 +794,14 @@ func saveState(path string, state installState) error {
 	return os.Rename(tmpName, path)
 }
 
-func serviceNames(role string) []string {
+func serviceNames(role, init string) []string {
 	switch role {
 	case "standalone", "hub":
 		return []string{"payesh-agent", "payesh-server"}
 	case "node":
+		if init == "systemd" {
+			return []string{"payesh-privd", "payesh-agent"}
+		}
 		return []string{"payesh-agent"}
 	default:
 		return nil
@@ -861,6 +869,8 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 func serviceDefinition(init, service, listen string) (string, bool) {
 	if init == "systemd" {
 		switch service {
+		case "payesh-privd":
+			return nodeHelperUnit, true
 		case "payesh-agent":
 			return "[Unit]\nDescription=Payesh local monitoring agent\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser=payesh\nGroup=payesh\nEnvironmentFile=-/etc/payesh/payesh.env\nExecStartPre=/bin/sh -c 'if [ -z \"$PAYESH_TRANSPORT_URL\" ]; then /usr/bin/payesh register-server -ensure -db=/var/lib/payesh/payesh.db -identity-file=/var/lib/payesh/server-id >/dev/null; fi'\nExecStart=/bin/bash -o pipefail -c 'if [ -n \"$PAYESH_TRANSPORT_URL\" ]; then exec /usr/bin/payesh-agent -interval=15s; else exec /usr/bin/payesh-agent -interval=15s -identity-file=/var/lib/payesh/server-id | /usr/bin/payesh ingest -db=/var/lib/payesh/payesh.db -identity-file=/var/lib/payesh/server-id -follow >/dev/null; fi'\nRestart=on-failure\nRestartSec=5s\nKillMode=control-group\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectHome=yes\nProtectSystem=strict\nReadWritePaths=/var/lib/payesh /var/log/payesh\nRestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\nCapabilityBoundingSet=\nAmbientCapabilities=\nStandardOutput=null\nStandardError=append:/var/log/payesh/agent.err\n\n[Install]\nWantedBy=multi-user.target\n", true
 		case "payesh-server":

@@ -37,6 +37,48 @@ type additiveIndex struct {
 }
 
 var additiveTables = []additiveTable{
+	{name: "ip_traffic_observations", ddl: `CREATE TABLE IF NOT EXISTS ip_traffic_observations (
+  server_id TEXT NOT NULL,
+  ip TEXT NOT NULL,
+  family TEXT NOT NULL,
+  rx_bytes TEXT NOT NULL,
+  tx_bytes TEXT NOT NULL,
+  rx_packets TEXT NOT NULL,
+  tx_packets TEXT NOT NULL,
+  rx_bps REAL NOT NULL DEFAULT 0,
+  tx_bps REAL NOT NULL DEFAULT 0,
+  generation TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  continuity TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (server_id, ip),
+  FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
+)`},
+	{name: "ip_traffic_history", ddl: `CREATE TABLE IF NOT EXISTS ip_traffic_history (
+  server_id TEXT NOT NULL,
+  ip TEXT NOT NULL,
+  family TEXT NOT NULL,
+  rx_bytes TEXT NOT NULL,
+  tx_bytes TEXT NOT NULL,
+  rx_packets TEXT NOT NULL,
+  tx_packets TEXT NOT NULL,
+  rx_bps REAL NOT NULL DEFAULT 0,
+  tx_bps REAL NOT NULL DEFAULT 0,
+  generation TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  continuity TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (server_id, observed_at, ip),
+  FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
+)`},
+	{name: "ip_traffic_snapshot_cursors", ddl: `CREATE TABLE IF NOT EXISTS ip_traffic_snapshot_cursors (
+  server_id TEXT PRIMARY KEY,
+  observed_at TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
+)`},
 	// Best-effort country lookups for display. Kept apart from servers so a
 	// failed or disabled lookup never touches identity rows or their revision.
 	{name: "server_locations", ddl: `CREATE TABLE IF NOT EXISTS server_locations (
@@ -150,6 +192,7 @@ var additiveColumns = []additiveColumn{
 // read indexes start with server_id and cannot satisfy this global ordering.
 // SQLite includes rowid in these indexes, also covering the eviction tie-break.
 var additiveIndexes = []additiveIndex{
+	{name: "ip_traffic_history_retention", ddl: `CREATE INDEX IF NOT EXISTS ip_traffic_history_retention ON ip_traffic_history(observed_at)`},
 	{name: "fleet_traffic_five_minutes_retention", ddl: `CREATE INDEX IF NOT EXISTS fleet_traffic_five_minutes_retention ON fleet_traffic_five_minutes(bucket_start)`},
 	{name: "fleet_traffic_tag_hours_retention", ddl: `CREATE INDEX IF NOT EXISTS fleet_traffic_tag_hours_retention ON fleet_traffic_tag_hours(bucket_start)`},
 	{name: "metric_samples_retention", ddl: `CREATE INDEX IF NOT EXISTS metric_samples_retention ON metric_samples(observed_at)`},

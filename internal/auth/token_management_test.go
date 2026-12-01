@@ -214,6 +214,8 @@ func TestTokenScopesAreEnforcedAndDenialsAudited(t *testing.T) {
 	}{
 		{"GET", "/api/v1/servers", 204},
 		{"GET", "/api/v1/servers/server-1234567890/metrics", 204},
+		{"GET", "/api/v1/servers/server-1234567890/ip-traffic", 204},
+		{"GET", "/api/v1/servers/other-12345678901/ip-traffic", 403},
 		{"GET", "/api/v1/servers/other-12345678901/metrics", 403},
 		{"POST", "/api/v1/servers/server-1234567890/control", 403},
 		{"GET", "/api/v1/accounts", 403},
@@ -229,7 +231,7 @@ func TestTokenScopesAreEnforcedAndDenialsAudited(t *testing.T) {
 		}
 	}
 	activity, err := m.TokenActivity("owner", token.ID)
-	if err != nil || len(activity) != 7 || activity[0].Status != 403 {
+	if err != nil || len(activity) != 9 || activity[0].Status != 403 {
 		t.Fatalf("denials not audited: %+v, %v", activity, err)
 	}
 }
@@ -251,6 +253,8 @@ func TestPermissionMatrixScopesActionsByCategory(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1/servers", http.StatusNoContent},
 		{http.MethodGet, "/api/v1/servers/demo-server-123456/metrics", http.StatusNoContent},
+		{http.MethodGet, "/api/v1/servers/demo-server-123456/ip-traffic", http.StatusNoContent},
+		{http.MethodPost, "/api/v1/servers/demo-server-123456/ip-traffic", http.StatusForbidden},
 		{http.MethodGet, "/api/v1/servers/demo-server-123456/logs", http.StatusNoContent},
 		{http.MethodGet, "/api/v1/servers/demo-server-123456/traffic", http.StatusNoContent},
 		{http.MethodPost, "/api/v1/servers/demo-server-123456/traffic", http.StatusNoContent},

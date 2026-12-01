@@ -65,6 +65,7 @@ type Manager struct {
 	// policy application cannot cross in the gap between host cleanup and the
 	// durable module-state transition.
 	LifecycleMu *sync.RWMutex
+	Remote      RemoteDispatcher
 }
 
 func (m *Manager) lockLifecycle() func() {
@@ -126,9 +127,6 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (contracts.Mo
 	}
 	if !found {
 		return contracts.ModuleInstallation{}, errors.New("modules: server not found")
-	}
-	if server.Role != "standalone" && !(req.ModuleID == ProcessModuleID && server.Role == "hub") {
-		return contracts.ModuleInstallation{}, fmt.Errorf("%w: remote node installation is not configured", ErrModuleExecutorUnavailable)
 	}
 	if m.LocalServerID == "" || req.ServerID != m.LocalServerID {
 		return contracts.ModuleInstallation{}, fmt.Errorf("%w: target is not the configured local installation", ErrModuleExecutorUnavailable)
@@ -308,7 +306,7 @@ func (m *Manager) stageAndActivate(ctx context.Context, req InstallRequest, stag
 func (m *Manager) Enable(ctx context.Context, serverID contracts.ServerID, moduleID string, expectedRevision uint64) (contracts.ModuleInstallation, error) {
 	unlock := m.lockLifecycle()
 	defer unlock()
-	if err := m.ensureLocalServer(ctx, serverID, moduleID); err != nil {
+	if err := m.ensureLocalServer(ctx, serverID); err != nil {
 		return contracts.ModuleInstallation{}, err
 	}
 	current, err := m.Store.GetModuleInstallation(ctx, serverID, moduleID)
@@ -339,7 +337,7 @@ func (m *Manager) Enable(ctx context.Context, serverID contracts.ServerID, modul
 func (m *Manager) Disable(ctx context.Context, serverID contracts.ServerID, moduleID string, expectedRevision uint64) (contracts.ModuleInstallation, error) {
 	unlock := m.lockLifecycle()
 	defer unlock()
-	if err := m.ensureLocalServer(ctx, serverID, moduleID); err != nil {
+	if err := m.ensureLocalServer(ctx, serverID); err != nil {
 		return contracts.ModuleInstallation{}, err
 	}
 	current, err := m.Store.GetModuleInstallation(ctx, serverID, moduleID)
@@ -367,7 +365,7 @@ func (m *Manager) Disable(ctx context.Context, serverID contracts.ServerID, modu
 }
 
 func (m *Manager) simpleTransition(ctx context.Context, serverID contracts.ServerID, moduleID string, expectedRevision uint64, event Event) (contracts.ModuleInstallation, error) {
-	if err := m.ensureLocalServer(ctx, serverID, moduleID); err != nil {
+	if err := m.ensureLocalServer(ctx, serverID); err != nil {
 		return contracts.ModuleInstallation{}, err
 	}
 	current, err := m.Store.GetModuleInstallation(ctx, serverID, moduleID)
@@ -387,7 +385,7 @@ func (m *Manager) simpleTransition(ctx context.Context, serverID contracts.Serve
 func (m *Manager) Remove(ctx context.Context, serverID contracts.ServerID, moduleID string, expectedRevision uint64) (contracts.ModuleInstallation, error) {
 	unlock := m.lockLifecycle()
 	defer unlock()
-	if err := m.ensureLocalServer(ctx, serverID, moduleID); err != nil {
+	if err := m.ensureLocalServer(ctx, serverID); err != nil {
 		return contracts.ModuleInstallation{}, err
 	}
 	current, err := m.Store.GetModuleInstallation(ctx, serverID, moduleID)
@@ -414,16 +412,13 @@ func (m *Manager) Remove(ctx context.Context, serverID contracts.ServerID, modul
 	return m.advance(ctx, serverID, moduleID, removing, EventRemoveOK, "", "", nil)
 }
 
-func (m *Manager) ensureLocalServer(ctx context.Context, serverID contracts.ServerID, moduleID string) error {
-	server, found, err := m.Store.GetServer(ctx, serverID)
+func (m *Manager) ensureLocalServer(ctx context.Context, serverID contracts.ServerID) error {
+	_, found, err := m.Store.GetServer(ctx, serverID)
 	if err != nil {
 		return err
 	}
 	if !found {
 		return errors.New("modules: server not found")
-	}
-	if server.Role != "standalone" && !(moduleID == ProcessModuleID && server.Role == "hub") {
-		return fmt.Errorf("%w: remote node execution is not configured", ErrModuleExecutorUnavailable)
 	}
 	if m.LocalServerID == "" || serverID != m.LocalServerID {
 		return fmt.Errorf("%w: target is not the configured local installation", ErrModuleExecutorUnavailable)

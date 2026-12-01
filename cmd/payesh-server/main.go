@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -37,7 +36,6 @@ import (
 	"github.com/Real-kia/payesh/internal/privd"
 	"github.com/Real-kia/payesh/internal/traffic"
 	"github.com/Real-kia/payesh/internal/transport"
-	"github.com/Real-kia/payesh/internal/trust"
 	"github.com/Real-kia/payesh/internal/updater"
 	"github.com/Real-kia/payesh/internal/version"
 	"github.com/Real-kia/payesh/internal/webtls"
@@ -405,12 +403,12 @@ func main() {
 		// Traffic-generated alerts must share the same durable state machine and
 		// delivery configuration as the rest of the server's alerts.
 		trafficService.Alerts = alertService.Engine
-		moduleRegistry, registryErr := moduleTrustRegistryFromEnvironment()
+		moduleRegistry, registryErr := modules.TrustRegistryFromEnvironment()
 		if registryErr != nil {
 			fmt.Fprintln(os.Stderr, "configure module trust registry:", registryErr)
 			os.Exit(1)
 		}
-		moduleManager := &modules.Manager{Store: store, Trust: moduleRegistry, RootDir: moduleRootDir(), LocalServerID: localServerID, CoreVersion: version.Value, LifecycleMu: &sync.RWMutex{}}
+		moduleManager := &modules.Manager{Store: store, Trust: moduleRegistry, RootDir: moduleRootDir(), LocalServerID: localServerID, CoreVersion: version.Value, LifecycleMu: &sync.RWMutex{}, Remote: nodeHub}
 		if socket := strings.TrimSpace(os.Getenv("PAYESH_PRIVD_SOCKET")); socket != "" {
 			moduleManager.Executor = privdModuleExecutor{client: privd.Client{SocketPath: socket}}
 		}
@@ -747,19 +745,6 @@ func alertDestinationsFromEnvironment() []alerts.NotificationDestination {
 
 // moduleTrustRegistryFromEnvironment combines the built-in official process
 // package anchor with an optional operator-managed signing anchor.
-func moduleTrustRegistryFromEnvironment() (*trust.Registry, error) {
-	keyID := strings.TrimSpace(os.Getenv("PAYESH_MODULE_TRUST_KEY_ID"))
-	publicKeyB64 := strings.TrimSpace(os.Getenv("PAYESH_MODULE_TRUST_PUBLIC_KEY_B64"))
-	if keyID == "" || publicKeyB64 == "" {
-		return trust.NewRegistry(modules.ProcessTrustAnchor())
-	}
-	publicKey, err := base64.RawURLEncoding.DecodeString(publicKeyB64)
-	if err != nil {
-		return nil, fmt.Errorf("PAYESH_MODULE_TRUST_PUBLIC_KEY_B64 is not valid unpadded base64url: %w", err)
-	}
-	return trust.NewRegistry(modules.ProcessTrustAnchor(), trust.Anchor{KeyID: keyID, PublicKey: publicKey})
-}
-
 func moduleRootDir() string {
 	if dir := strings.TrimSpace(os.Getenv("PAYESH_MODULE_ROOT")); dir != "" {
 		return dir

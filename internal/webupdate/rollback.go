@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Real-kia/payesh/internal/privd"
 	"github.com/Real-kia/payesh/internal/updater"
 )
 
@@ -56,7 +57,7 @@ func installationPaths() []string {
 	for _, name := range []string{"payesh-agent", "payesh-server", "payesh-privd", "payesh-updater-watchdog", "payesh-update"} {
 		paths = append(paths, "/etc/systemd/system/"+name+".service", "/etc/init.d/"+name)
 	}
-	return paths
+	return append(paths, privd.NodeModuleUnitPaths()...)
 }
 func (t InstallationTransaction) path(path string) string {
 	return filepath.Join(t.Root, strings.TrimPrefix(path, "/"))
@@ -140,10 +141,11 @@ func (t InstallationTransaction) load() (installationJournal, error) {
 	if err = json.Unmarshal(data, &j); err != nil {
 		return j, err
 	}
-	if j.JobID != t.JobID || len(j.Entries) != len(installationPaths()) {
+	paths := installationPaths()
+	previousPathCount := len(paths) - len(privd.NodeModuleUnitPaths())
+	if j.JobID != t.JobID || (len(j.Entries) != len(paths) && len(j.Entries) != previousPathCount) {
 		return j, errors.New("rollback journal identity or scope is invalid")
 	}
-	paths := installationPaths()
 	for i, e := range j.Entries {
 		if e.Path != paths[i] {
 			return j, errors.New("rollback journal contains an unmanaged path")
@@ -467,7 +469,7 @@ func (t InstallationTransaction) syncRestoredParents() error {
 	for _, path := range installationPaths() {
 		for parent := filepath.Dir(t.path(path)); ; parent = filepath.Dir(parent) {
 			if !seen[parent] {
-				if err := syncInstallationPath(parent); err != nil {
+				if err := syncInstallationPath(parent); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return err
 				}
 				seen[parent] = true

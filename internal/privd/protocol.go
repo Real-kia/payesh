@@ -113,6 +113,14 @@ func (c Client) Invoke(ctx context.Context, invocation ModuleInvocation) error {
 // helper without changing its request or idempotency identity. The helper is
 // still authoritative for the action allowlist and target validation.
 func (c Client) Execute(ctx context.Context, request contracts.ActionRequest) contracts.ActionResponse {
+	return c.execute(ctx, request, nil)
+}
+
+func (c Client) ExecuteModule(ctx context.Context, request contracts.ActionRequest, archive []byte) contracts.ActionResponse {
+	return c.execute(ctx, request, archive)
+}
+
+func (c Client) execute(ctx context.Context, request contracts.ActionRequest, archive []byte) contracts.ActionResponse {
 	failure := func(code, message string, retryable bool) contracts.ActionResponse {
 		return contracts.ActionResponse{RequestID: request.RequestID, Error: &contracts.Error{Code: code, Message: message, Retryable: retryable}}
 	}
@@ -123,8 +131,12 @@ func (c Client) Execute(ctx context.Context, request contracts.ActionRequest) co
 		return failure("invalid_action", err.Error(), false)
 	}
 	timeout := c.Timeout
-	if timeout <= 0 || timeout > maxDeadline {
-		timeout = maxDeadline
+	limit := maxDeadline
+	if request.Action == contracts.ModuleLifecycleAction {
+		limit = moduleDeadline
+	}
+	if timeout <= 0 || timeout > limit {
+		timeout = limit
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -141,6 +153,14 @@ func (c Client) Execute(ctx context.Context, request contracts.ActionRequest) co
 	_ = conn.SetDeadline(deadline)
 	if err := json.NewEncoder(conn).Encode(request); err != nil {
 		return failure("privd_send_failed", "could not send action to privileged helper", true)
+	}
+	if len(archive) > 0 {
+		if _, err := conn.Write(archive); err != nil {
+			return failure("privd_send_failed", "could not send module archive to privileged helper", true)
+		}
+	}
+	if unix, ok := conn.(*net.UnixConn); ok {
+		_ = unix.CloseWrite()
 	}
 	var response contracts.ActionResponse
 	decoder := json.NewDecoder(io.LimitReader(conn, maxRequestBytes))

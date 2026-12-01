@@ -111,7 +111,7 @@ func extractTarGz(archiveBytes []byte, destDir string, maxUnpackedBytes uint64, 
 			if extractedBytes > maxUnpackedBytes {
 				return fmt.Errorf("modules: archive exceeds declared unpacked size %d bytes", maxUnpackedBytes)
 			}
-			if err := writeRegularFile(targetPath, tarReader, header.Size, os.FileMode(header.Mode&0o777)); err != nil {
+			if err := writeRegularFile(targetPath, tarReader, header.Size, os.FileMode(header.Mode&0o755)); err != nil {
 				return err
 			}
 		case tar.TypeSymlink, tar.TypeLink:

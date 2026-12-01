@@ -120,3 +120,21 @@ including after an offline node returns to a retained previous endpoint.
 Migration progress uses authenticated connections on the actual local listener
 port and persists across hub restarts. Previous endpoints can be retired only
 when all enrolled, non-revoked nodes have reached the current node port.
+
+
+## Node module lifecycle and IP traffic
+
+A node with a privileged helper advertises `module-lifecycle`. The hub sends
+a typed `module.lifecycle` action using the existing request and response
+correlation. For install and update, bounded `module_archive` frames carry
+consecutive archive chunks before the action. The node privileged helper
+verifies the manifest signature and archive digest before applying the
+lifecycle action and returns its durable module revision.
+
+A node advertising `ip-traffic-observations` sends `ip_traffic` snapshots
+after the hub accepts the extension in `hello_accepted`. The agent reports
+the active module's most recent 15-second sample. The hub associates each
+snapshot with the certificate's server ID and returns `ip_traffic_ack` after
+persistence. An empty snapshot clears current counters for that node. The
+agent keeps the latest local snapshot across reconnects, and an unavailable
+connection can leave gaps in the hub's one-hour history.
