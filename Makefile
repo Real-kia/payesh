@@ -15,6 +15,7 @@ build-modules:
 	go build -trimpath -o dist/modules/bandwidth-controls ./cmd/payesh-bandwidth-module; \
 	go build -trimpath -o dist/modules/cpu-controls ./cmd/payesh-cpu-module; \
 	go build -trimpath -o dist/modules/port-traffic ./cmd/payesh-port-traffic; \
+	go build -trimpath -o dist/modules/ip-traffic ./cmd/payesh-ip-traffic; \
 	go build -trimpath -o dist/modules/process-monitoring ./cmd/payesh-process-module
 
 test:
@@ -33,6 +34,7 @@ service-check:
 	test -s deploy/systemd/payesh-bandwidth-watchdog@.service
 	test -s deploy/systemd/payesh-cpu-controls@.service
 	test -s deploy/systemd/payesh-port-traffic@.service
+	test -s deploy/systemd/payesh-ip-traffic@.service
 	test -x deploy/openrc/payesh-agent
 	test -x deploy/openrc/payesh-updater-watchdog
 	test -x deploy/openrc/payesh-server
@@ -41,6 +43,7 @@ service-check:
 	test -x deploy/openrc/payesh-bandwidth-watchdog
 	test -x deploy/openrc/payesh-cpu-controls
 	test -x deploy/openrc/payesh-port-traffic
+	test -x deploy/openrc/payesh-ip-traffic
 	sh -n deploy/openrc/payesh-agent
 	sh -n deploy/openrc/payesh-updater-watchdog
 	sh -n deploy/openrc/payesh-server
@@ -48,6 +51,7 @@ service-check:
 	sh -n deploy/openrc/payesh-bandwidth-watchdog
 	sh -n deploy/openrc/payesh-cpu-controls
 	sh -n deploy/openrc/payesh-port-traffic
+	sh -n deploy/openrc/payesh-ip-traffic
 	test -s deploy/logrotate.d/payesh
 
 build-matrix:
@@ -60,6 +64,7 @@ build-matrix:
 		GOOS=linux GOARCH=$$arch go build -trimpath -o dist/matrix/process-monitoring-linux-$$arch ./cmd/payesh-process-module || exit 1; \
 		GOOS=linux GOARCH=$$arch go build -trimpath -o dist/matrix/cpu-controls-linux-$$arch ./cmd/payesh-cpu-module || exit 1; \
 		GOOS=linux GOARCH=$$arch go build -trimpath -o dist/matrix/port-traffic-linux-$$arch ./cmd/payesh-port-traffic || exit 1; \
+		GOOS=linux GOARCH=$$arch go build -trimpath -o dist/matrix/ip-traffic-linux-$$arch ./cmd/payesh-ip-traffic || exit 1; \
 		GOOS=linux GOARCH=$$arch go build -trimpath -o dist/matrix/bandwidth-controls-linux-$$arch ./cmd/payesh-bandwidth-module || exit 1; \
 	done
 

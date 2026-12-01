@@ -64,6 +64,7 @@ var targets = []struct {
 	{"bandwidth-controls", "./cmd/payesh-bandwidth-module"},
 	{"cpu-controls", "./cmd/payesh-cpu-module"},
 	{"port-traffic", "./cmd/payesh-port-traffic"},
+	{"ip-traffic", "./cmd/payesh-ip-traffic"},
 }
 
 func main() {

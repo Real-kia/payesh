@@ -143,6 +143,31 @@ export type FleetTrafficHour = { start: string; download_bytes: string | null; u
 export type FleetTrafficHistory = { enabled: boolean; end: string; hours: FleetTrafficHour[]; five_minute_end?: string; five_minutes?: FleetTrafficHour[]; fine_seconds?: number; tags?: string[] };
 export type FleetTrafficSettings = { enabled: boolean; fine_seconds: number };
 export type TrafficUsage = { from: string; to: string; download_bytes: string | null; upload_bytes: string | null; total_bytes: string | null; download_hours: number; upload_hours: number; requested_hours: number };
+export type IPTrafficItem = {
+  ip: string;
+  family: 'ipv4' | 'ipv6';
+  rx_bytes: number;
+  tx_bytes: number;
+  total_bytes: number;
+  rx_packets: number;
+  tx_packets: number;
+  rx_bps: number;
+  tx_bps: number;
+  total_bps: number;
+  share_percent: number;
+  observed_at: string;
+  continuity: string;
+  reason?: string;
+};
+export type IPTrafficResponse = {
+  server_id: string;
+  total_rx_bytes: number;
+  total_tx_bytes: number;
+  total_bytes: number;
+  total_rx_bps: number;
+  total_tx_bps: number;
+  items: IPTrafficItem[];
+};
 
 export type LogEntry = {
   source_id: string;
@@ -563,6 +588,10 @@ export class ApiClient {
 
   queryTrafficUsage(serverId: string, params: { from: string; to: string } & QueryOptions): Promise<TrafficUsage> {
     return this.request<TrafficUsage>(`/servers/${encodeURIComponent(serverId)}/traffic/usage${queryString({ from: params.from, to: params.to })}`, { signal: params.signal });
+  }
+
+  queryIPTraffic(serverId: string, params: { sort?: 'bytes' | 'rate' } & QueryOptions = {}): Promise<IPTrafficResponse> {
+    return this.request<IPTrafficResponse>(`/servers/${encodeURIComponent(serverId)}/ip-traffic${queryString({ sort: params.sort })}`, { signal: params.signal });
   }
 
   listLogSources(serverId: string, options: QueryOptions = {}): Promise<LogSourcePage> {

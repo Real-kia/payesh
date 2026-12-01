@@ -30,6 +30,21 @@
       "resource_estimate_source": "unmeasured"
     },
     {
+      "id": "ip-traffic",
+      "name": "IP Traffic",
+      "description": "Per-IP RX/TX byte totals and bandwidth rates for all real host IPs.",
+      "latest_version": "0.1.0",
+      "repository": "Real-kia/payesh",
+      "release": "latest",
+      "required_privileges": [
+        "nftables-counters"
+      ],
+      "dependencies": [],
+      "estimated_compressed_bytes": "1",
+      "estimated_unpacked_bytes": "1",
+      "resource_estimate_source": "unmeasured"
+    },
+    {
       "id": "cpu-controls",
       "name": "CPU Controls",
       "description": "cgroup v2 CPU quotas for selected services and process groups.",

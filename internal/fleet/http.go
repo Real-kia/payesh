@@ -48,6 +48,7 @@ type API struct {
 	cpuControl            http.Handler
 	bandwidth             http.Handler
 	portTraffic           http.Handler
+	ipTraffic             http.Handler
 	jobs                  http.Handler
 	updates               http.Handler
 	install               http.Handler
@@ -108,6 +109,8 @@ type Options struct {
 	// The service only persists pending desired scopes; nftables activation
 	// remains a privileged module operation.
 	PortTrafficService interface{ Handler() http.Handler }
+	// IPTrafficService owns per-IP traffic and bandwidth observation routes.
+	IPTrafficService interface{ Handler() http.Handler }
 	// EnrollmentAuthority enables the authenticated pairing-token enrollment
 	// job producer. The authority remains CA-owned and never exposes its key.
 	EnrollmentAuthority *transport.CertificateAuthority
@@ -175,6 +178,10 @@ func NewAPIWithOptions(store *monitoring.Store, setupSecret string, options Opti
 	if options.PortTrafficService != nil {
 		portTrafficHandler = sessions.Middleware(options.PortTrafficService.Handler())
 	}
+	var ipTrafficHandler http.Handler
+	if options.IPTrafficService != nil {
+		ipTrafficHandler = sessions.Middleware(options.IPTrafficService.Handler())
+	}
 	var enrollmentHandler http.Handler
 	var enrollmentTokenHandler http.Handler
 	if options.EnrollmentAuthority != nil {
@@ -219,7 +226,7 @@ func NewAPIWithOptions(store *monitoring.Store, setupSecret string, options Opti
 	if options.NodeTransportSettings != nil {
 		nodeSettingsHandler = sessions.Middleware(options.NodeTransportSettings)
 	}
-	result := &API{nodeTransportSettings: nodeSettingsHandler, sessions: sessions, store: store, monitoring: sessions.Middleware(readAPI.Handler()), alerts: alertHandler, traffic: trafficHandler, modules: moduleHandler, processMonitoring: processHandler, cpuControl: cpuControlHandler, bandwidth: bandwidthHandler, portTraffic: portTrafficHandler, jobs: sessions.Middleware(newJobHTTP(store)), updates: updateHandler, install: installHandler, installDownloads: installDownloads, joinScript: joinScriptHandler, joinScriptDownloads: joinScriptDownloads, joinLinks: joinLinksHandler, relays: relaysHandler, tags: sessions.Middleware(tagsHandler(store)), enrollment: enrollmentHandler, enrollmentToken: enrollmentTokenHandler, enrollmentAuthority: options.EnrollmentAuthority, httpsSettings: httpsSettingsHandler, secureCookies: options.SecureCookies, trustedProxies: trustedProxies}
+	result := &API{nodeTransportSettings: nodeSettingsHandler, sessions: sessions, store: store, monitoring: sessions.Middleware(readAPI.Handler()), alerts: alertHandler, traffic: trafficHandler, modules: moduleHandler, processMonitoring: processHandler, cpuControl: cpuControlHandler, bandwidth: bandwidthHandler, portTraffic: portTrafficHandler, ipTraffic: ipTrafficHandler, jobs: sessions.Middleware(newJobHTTP(store)), updates: updateHandler, install: installHandler, installDownloads: installDownloads, joinScript: joinScriptHandler, joinScriptDownloads: joinScriptDownloads, joinLinks: joinLinksHandler, relays: relaysHandler, tags: sessions.Middleware(tagsHandler(store)), enrollment: enrollmentHandler, enrollmentToken: enrollmentTokenHandler, enrollmentAuthority: options.EnrollmentAuthority, httpsSettings: httpsSettingsHandler, secureCookies: options.SecureCookies, trustedProxies: trustedProxies}
 	if options.NotificationDestinations != nil {
 		result.destinations = result.destinationsHandler(options.NotificationDestinations)
 	}
@@ -401,6 +408,10 @@ func (a *API) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.portTraffic != nil && strings.HasPrefix(trimmedPath, "/api/v1/servers/") && strings.Contains(trimmedPath, "/port-traffic-scopes") {
 		a.portTraffic.ServeHTTP(w, r)
+		return
+	}
+	if a.ipTraffic != nil && strings.HasPrefix(trimmedPath, "/api/v1/servers/") && strings.HasSuffix(trimmedPath, "/ip-traffic") {
+		a.ipTraffic.ServeHTTP(w, r)
 		return
 	}
 	a.monitoring.ServeHTTP(w, r)

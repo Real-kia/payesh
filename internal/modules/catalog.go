@@ -35,6 +35,16 @@ var Catalog = []contracts.ModuleCatalogEntry{
 		ResourceEstimateSource:   "unmeasured",
 	},
 	{
+		ID:                       "ip-traffic",
+		Name:                     "IP Traffic",
+		Description:              "Per-IP RX/TX byte totals and bandwidth rates for all real host IPs.",
+		LatestVersion:            "0.1.0",
+		RequiredPrivileges:       []string{"nftables-counters"},
+		EstimatedCompressedBytes: 1,
+		EstimatedUnpackedBytes:   1,
+		ResourceEstimateSource:   "unmeasured",
+	},
+	{
 		ID:                       "cpu-controls",
 		Name:                     "CPU Controls",
 		Description:              "cgroup v2 CPU quotas for selected services and process groups.",

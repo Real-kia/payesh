@@ -15,7 +15,7 @@
     onInstall: (module: Module) => void;
   } = $props();
 
-  const icons: Record<string, string> = { 'cpu-controls': 'cpu', 'bandwidth-controls': 'activity', 'port-traffic': 'radio', 'process-monitoring': 'terminal' };
+  const icons: Record<string, string> = { 'cpu-controls': 'cpu', 'bandwidth-controls': 'activity', 'port-traffic': 'radio', 'ip-traffic': 'activity', 'process-monitoring': 'terminal' };
 </script>
 
 <section class="page" aria-labelledby="packages-title">

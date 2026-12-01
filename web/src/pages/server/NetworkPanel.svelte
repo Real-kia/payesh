@@ -2,7 +2,7 @@
   import { onDestroy } from 'svelte';
   import TrafficChart from '../../TrafficChart.svelte';
   import StatusPill from '../../components/StatusPill.svelte';
-  import { ApiError, apiClient, type TrafficUsage } from '../../api';
+  import { ApiError, apiClient, type IPTrafficResponse, type TrafficUsage } from '../../api';
   import { formatNetworkRate } from '../../network';
   import { formatDateTimeInTz } from '../../timezone';
   import { currentNetworkRate, formatBytes, percentage } from '../../lib/format';
@@ -28,6 +28,12 @@
   let usageBusy = $state(false);
   let usageError = $state('');
   let controller: AbortController | null = null;
+
+  let ipSort = $state<'bytes' | 'rate'>('bytes');
+  let ipTraffic = $state<IPTrafficResponse | null>(null);
+  let ipBusy = $state(false);
+  let ipError = $state('');
+  let ipController: AbortController | null = null;
 
   const hasRates = $derived(!!chartData && (chartData.networkRx?.some((v) => v !== null) || chartData.networkTx?.some((v) => v !== null)));
   const used = $derived(percentage(server.traffic.countedBytes, server.traffic.allowanceBytes));
@@ -67,7 +73,43 @@
     }
   }
 
-  onDestroy(() => controller?.abort());
+  async function loadIPTraffic(): Promise<void> {
+    if (PREVIEW_MODE) {
+      ipTraffic = null;
+      ipError = '';
+      return;
+    }
+    const id = server.id;
+    const current = new AbortController();
+    ipController?.abort();
+    ipController = current;
+    ipBusy = true;
+    ipError = '';
+    const timeout = window.setTimeout(() => current.abort(), 15000);
+    try {
+      const result = await apiClient.queryIPTraffic(id, { sort: ipSort, signal: current.signal });
+      if (ipController === current && !current.signal.aborted && server.id === id) ipTraffic = result;
+    } catch (err) {
+      if (ipController === current && server.id === id) {
+        ipError = err instanceof ApiError ? err.message : 'Per-IP traffic could not be loaded.';
+      }
+      if (err instanceof ApiError && err.authExpired) onAuthExpired();
+    } finally {
+      window.clearTimeout(timeout);
+      if (ipController === current) ipBusy = false;
+    }
+  }
+
+  $effect(() => {
+    void server.id;
+    void ipSort;
+    void loadIPTraffic();
+  });
+
+  onDestroy(() => {
+    controller?.abort();
+    ipController?.abort();
+  });
 </script>
 
 <div class="rates">
@@ -148,6 +190,64 @@
   <div class="unavailable-panel"><strong>Traffic allowance not configured</strong><span>Bandwidth monitoring is active. Configure an allowance to enable quota tracking.</span></div>
 {/if}
 
+<article class="panel">
+  <div class="panel-heading">
+    <div>
+      <h2>Traffic & bandwidth by IP</h2>
+      <span class="muted">Real host IPs ranked by {ipSort === 'rate' ? 'live bandwidth' : 'total traffic'}</span>
+    </div>
+    <div class="ip-controls">
+      <div class="segmented" role="group" aria-label="Sort per-IP traffic">
+        <button type="button" aria-pressed={ipSort === 'bytes'} onclick={() => (ipSort = 'bytes')}>Total traffic</button>
+        <button type="button" aria-pressed={ipSort === 'rate'} onclick={() => (ipSort = 'rate')}>Live bandwidth</button>
+      </div>
+      <button type="button" class="btn-secondary btn-sm" disabled={ipBusy || PREVIEW_MODE} onclick={() => void loadIPTraffic()}>{ipBusy ? 'Refreshing…' : 'Refresh'}</button>
+    </div>
+  </div>
+
+  {#if ipError}
+    <p class="error-text" role="alert">{ipError}</p>
+  {:else if ipBusy && !ipTraffic}
+    <div class="unavailable-panel" role="status"><strong>Loading per-IP traffic…</strong><span>Reading kernel counter observations.</span></div>
+  {:else if ipTraffic && ipTraffic.items.length > 0}
+    <div class="ip-summary">
+      <div><span class="muted">Tracked IPs</span><strong class="tabular">{ipTraffic.items.length}</strong></div>
+      <div><span class="muted">Total Download</span><strong class="tabular">{formatBytes(ipTraffic.total_rx_bytes)}</strong><small class="muted tabular">{formatNetworkRate(ipTraffic.total_rx_bps)}</small></div>
+      <div><span class="muted">Total Upload</span><strong class="tabular">{formatBytes(ipTraffic.total_tx_bytes)}</strong><small class="muted tabular">{formatNetworkRate(ipTraffic.total_tx_bps)}</small></div>
+    </div>
+    <div class="ip-list">
+      {#each ipTraffic.items as item, idx (item.ip)}
+        <div class="ip-row">
+          <div class="ip-main">
+            <div class="ip-identity">
+              <span class="ip-rank tabular">#{idx + 1}</span>
+              <strong class="mono">{item.ip}</strong>
+              <span class="ip-family">{item.family.toUpperCase()}</span>
+              {#if item.continuity === 'reset'}
+                <StatusPill state="stale" label="reset" />
+              {/if}
+            </div>
+            <div class="ip-share">
+              <div class="ip-bar" aria-hidden="true"><span style:width={`${Math.min(100, Math.max(2, item.share_percent))}%`}></span></div>
+              <span class="tabular muted">{item.share_percent.toFixed(1)}%</span>
+            </div>
+          </div>
+          <div class="ip-metrics">
+            <div><span class="muted">Download</span><strong class="tabular">{formatBytes(item.rx_bytes)}</strong><small class="muted tabular">{formatNetworkRate(item.rx_bps)}</small></div>
+            <div><span class="muted">Upload</span><strong class="tabular">{formatBytes(item.tx_bytes)}</strong><small class="muted tabular">{formatNetworkRate(item.tx_bps)}</small></div>
+            <div><span class="muted">Total</span><strong class="tabular">{formatBytes(item.total_bytes)}</strong><small class="muted tabular">{formatNetworkRate(item.total_bps)}</small></div>
+          </div>
+        </div>
+      {/each}
+    </div>
+  {:else}
+    <div class="unavailable-panel">
+      <strong>Per-IP traffic not active yet</strong>
+      <span>Install and enable the <strong>IP Traffic</strong> package to track RX/TX totals and live bandwidth for each real IP on this server.</span>
+    </div>
+  {/if}
+</article>
+
 <style>
   .rates { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: var(--gap); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
   .rate-card { display: grid; gap: 4px; padding: var(--card-pad) 20px; font-size: 12.5px; }
@@ -177,8 +277,28 @@
   .details span { display: block; color: var(--muted); font-size: 12px; }
   .details strong { display: block; margin-top: 3px; font-size: 13px; }
 
+  .ip-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn-sm { padding: 6px 10px; font-size: 12.5px; }
+  .ip-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .ip-summary > div { display: grid; gap: 3px; padding: 12px 14px; border: 1px solid var(--line-light); border-radius: var(--radius-md); font-size: 12.5px; }
+  .ip-summary strong { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+  .ip-summary small { font-size: 12px; }
+  .ip-list { display: grid; gap: 10px; }
+  .ip-row { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line-light); border-radius: var(--radius-md); background: var(--surface); }
+  .ip-main { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .ip-identity { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ip-rank { color: var(--muted); font-size: 12px; font-weight: 600; min-width: 24px; }
+  .ip-family { padding: 2px 7px; border-radius: 999px; background: var(--surface-alt, rgba(127, 127, 127, 0.12)); color: var(--muted); font-size: 11px; font-weight: 600; }
+  .ip-share { display: flex; align-items: center; gap: 8px; min-width: 140px; flex: 0 1 200px; }
+  .ip-bar { flex: 1; height: 6px; border-radius: 999px; background: var(--line-light); overflow: hidden; }
+  .ip-bar span { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+  .ip-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .ip-metrics > div { display: grid; gap: 2px; font-size: 12.5px; }
+  .ip-metrics strong { font-size: 14.5px; font-weight: 600; }
+  .ip-metrics small { font-size: 12px; }
+
   @media (max-width: 640px) {
-    .rates, .usage, .details { grid-template-columns: 1fr; }
+    .rates, .usage, .details, .ip-summary, .ip-metrics { grid-template-columns: 1fr; }
     .rate-card + .rate-card { border-left: 0; border-top: 1px solid var(--line); }
     .panel-heading { flex-wrap: wrap; }
   }

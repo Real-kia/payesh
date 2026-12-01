@@ -38,6 +38,7 @@ func configuredModules() (map[string]privd.ModuleSpec, error) {
 		"bandwidth-controls": {UnitTemplate: "payesh-bandwidth-module@%s.service", BinaryName: "bandwidth-controls"},
 		"cpu-controls":       {UnitTemplate: "payesh-cpu-controls@%s.service", BinaryName: "cpu-controls"},
 		"port-traffic":       {UnitTemplate: "payesh-port-traffic@%s.service", BinaryName: "port-traffic"},
+		"ip-traffic":         {UnitTemplate: "payesh-ip-traffic@%s.service", BinaryName: "ip-traffic"},
 	}, nil
 }
 
