@@ -33,6 +33,7 @@
     onReloadJob,
     refreshing = false,
     updatedAt = null,
+    onRefresh,
     firingAlerts = 0
   }: {
     servers: PreviewServer[];
@@ -55,6 +56,7 @@
     onReloadJob: () => void;
     refreshing?: boolean;
     updatedAt?: number | null;
+    onRefresh?: () => void;
     firingAlerts?: number;
   } = $props();
 
@@ -71,7 +73,7 @@
       <h1 id="overview-title" tabindex="-1">Fleet overview</h1>
       <p class="lede">Fleet health, active issues, and billing at a glance.</p>
     </div>
-    {#if PREVIEW_MODE}<span class="live-badge">Fixture preview</span>{:else}<LiveIndicator {refreshing} {updatedAt} />{/if}
+    {#if PREVIEW_MODE}<span class="live-badge">Fixture preview</span>{:else}<LiveIndicator {refreshing} {updatedAt} {onRefresh} />{/if}
   </div>
 
   {#if loadState === 'loading'}

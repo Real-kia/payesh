@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveLogLevel, generatePreviewFleetLogs } from '../src/lib/logs.ts';
-import { formatBytes, percentage, resourceLevel, metricValue, sumNetworkRate, nodeVersionOf } from '../src/lib/format.ts';
+import { formatBytes, percentage, resourceLevel, metricValue, currentNetworkRate, sumNetworkRate, nodeVersionOf } from '../src/lib/format.ts';
 import { withAlpha } from '../src/lib/chart.ts';
 
 test('stored severities win and INFO text is checked for error and warning markers', () => {
@@ -44,11 +44,19 @@ test('resource levels and metric text', () => {
   assert.equal(metricValue(4.25), '4.3%');
 });
 
-test('fleet bandwidth is unknown unless every connected server reports a current rate', () => {
-  const server = (rate, state = 'connected') => ({ connectionState: state, freshnessState: 'fresh', metricHistory: { ranges: { '15m': { timestamps: [Date.now() / 1000], networkRx: [rate], networkTx: [rate] } } } });
+test('fleet bandwidth sums reporting connected servers and bridges single-sample gaps', () => {
+  const now = Date.now() / 1000;
+  const server = (rate, state = 'connected') => ({ connectionState: state, freshnessState: 'fresh', metricHistory: { ranges: { '15m': { timestamps: [now], networkRx: [rate], networkTx: [rate] } } } });
+  const gappedServer = { connectionState: 'connected', freshnessState: 'fresh', metricHistory: { ranges: { '15m': { timestamps: [now - 30, now - 15], networkRx: [12, null], networkTx: [7, null] } } } };
+  const staleServer = { connectionState: 'connected', freshnessState: 'fresh', metricHistory: { ranges: { '15m': { timestamps: [now - 120], networkRx: [99], networkTx: [99] } } } };
+
+  assert.equal(currentNetworkRate(gappedServer, 'download'), 12);
+  assert.equal(currentNetworkRate(staleServer, 'download'), null);
   assert.equal(sumNetworkRate([server(10), server(5)], 'download'), 15);
-  assert.equal(sumNetworkRate([server(10), server(null)], 'download'), null);
+  assert.equal(sumNetworkRate([server(10), server(null)], 'download'), 10);
+  assert.equal(sumNetworkRate([server(10), gappedServer], 'download'), 22);
   assert.equal(sumNetworkRate([server(10), server(null, 'disconnected')], 'upload'), 10);
+  assert.equal(sumNetworkRate([server(null), staleServer], 'download'), null);
   assert.equal(sumNetworkRate([], 'upload'), null);
 });
 

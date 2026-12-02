@@ -6,12 +6,13 @@
   import { filterServers, freshFilter } from '../lib/serverFilter';
   import type { PreviewServer } from '../preview/fixtures';
 
-  let { servers, timezone, onSelect, refreshing = false, updatedAt = null }: {
+  let { servers, timezone, onSelect, refreshing = false, updatedAt = null, onRefresh }: {
     servers: PreviewServer[];
     timezone: string;
     onSelect: (server: PreviewServer) => void;
     refreshing?: boolean;
     updatedAt?: number | null;
+    onRefresh?: () => void;
   } = $props();
 
   let filter = $state(freshFilter());
@@ -28,7 +29,7 @@
       <h1 id="monitoring-title" tabindex="-1">Server monitoring</h1>
       <p class="lede">Compare live CPU, memory, disk, swap, and bandwidth across your fleet.</p>
     </div>
-    <LiveIndicator {refreshing} {updatedAt} />
+    <LiveIndicator {refreshing} {updatedAt} {onRefresh} />
   </div>
 
 

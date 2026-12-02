@@ -54,14 +54,24 @@ export function resourceLevel(value: number | null | undefined): 'normal' | 'war
 export function currentNetworkRate(server: PreviewServer, direction: 'download' | 'upload'): number | null {
   if (server.freshnessState !== 'fresh') return null;
   const history = server.metricHistory?.ranges['15m'];
-  if (!PREVIEW_MODE && (!history?.timestamps.length || Date.now() / 1000 - history.timestamps.at(-1)! > 90)) return null;
+  const timestamps = history?.timestamps;
   const series = direction === 'download' ? history?.networkRx : history?.networkTx;
-  return series?.at(-1) ?? null;
+  if (!timestamps?.length || !series?.length) return null;
+  const cutoff = PREVIEW_MODE ? -Infinity : Date.now() / 1000 - 90;
+  for (let i = Math.min(timestamps.length, series.length) - 1; i >= 0; i--) {
+    if (timestamps[i] < cutoff) break;
+    const value = series[i];
+    if (value != null && Number.isFinite(value)) return value;
+  }
+  return null;
 }
 
 export function sumNetworkRate(fleet: PreviewServer[], direction: 'download' | 'upload'): number | null {
-  const rates = fleet.filter((server) => server.connectionState === 'connected').map((server) => currentNetworkRate(server, direction));
-  return rates.length && rates.every((rate) => rate !== null) ? rates.reduce<number>((sum, rate) => sum + (rate ?? 0), 0) : null;
+  const rates = fleet
+    .filter((server) => server.connectionState === 'connected')
+    .map((server) => currentNetworkRate(server, direction))
+    .filter((rate): rate is number => rate !== null);
+  return rates.length ? rates.reduce((sum, rate) => sum + rate, 0) : null;
 }
 
 export function sampleAge(server: PreviewServer): string {

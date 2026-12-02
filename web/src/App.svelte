@@ -1958,11 +1958,11 @@
     {:else if activePage === 'fleet-traffic'}
       {#await lazy.FleetTrafficPage() then { default: FleetTrafficPage }}
         <FleetTrafficPage servers={displayServers} timezone={currentTimezone} {theme}
-          refreshing={liveRefreshBusy} updatedAt={liveUpdatedAt} onAuthExpired={() => (authExpired = true)}
+          refreshing={liveRefreshBusy} updatedAt={liveUpdatedAt} onRefresh={() => void refreshMonitoring()} onAuthExpired={() => (authExpired = true)}
           onOpenStorage={myAccount?.role === 'owner' ? () => openSettings('storage') : undefined} />
       {:catch}{@render chunkFailed()}{/await}
     {:else if activePage === 'monitoring'}
-      <MonitoringPage servers={displayServers} timezone={currentTimezone} onSelect={selectServer} refreshing={liveRefreshBusy} updatedAt={liveUpdatedAt} />
+      <MonitoringPage servers={displayServers} timezone={currentTimezone} onSelect={selectServer} refreshing={liveRefreshBusy} updatedAt={liveUpdatedAt} onRefresh={() => void refreshMonitoring()} />
     {:else if activePage === 'servers'}
       <section class="page" aria-labelledby="servers-title">
         <div class="page-heading">
@@ -2360,6 +2360,7 @@
         servers={displayServers}
         refreshing={liveRefreshBusy}
         updatedAt={liveUpdatedAt}
+        onRefresh={() => void refreshMonitoring()}
         loadState={previewState}
         {apiError}
         readOnly={myAccount?.permission === 'read'}
