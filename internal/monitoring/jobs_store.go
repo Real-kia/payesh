@@ -562,10 +562,14 @@ func (s *Store) LeaseNextActionJob(ctx context.Context, serverID contracts.Serve
 	}
 	// Every connected node polls here. Almost always nothing is waiting, so
 	// answer that from the read pool instead of taking the write lock. The
-	// check is a superset of the claim query below.
+	// check is a superset of the claim query below. One EXISTS per state lets
+	// each seek jobs_target_state on both columns; finished jobs are kept, so
+	// matching the server alone would walk all of its history.
 	var candidate int
-	if err := s.readDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE target_server_id=? AND kind<>'update-node' AND action_json IS NOT NULL AND expires_at>? AND cancel_requested=0 AND (state=? OR (state=? AND lease_expires_at IS NOT NULL AND lease_expires_at<=?)))`,
-		string(serverID), FormatPersistedTime(now), string(contracts.JobQueued), string(contracts.JobRunning), FormatPersistedTime(now)).Scan(&candidate); err != nil {
+	if err := s.readDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE target_server_id=? AND state=? AND kind<>'update-node' AND action_json IS NOT NULL AND expires_at>? AND cancel_requested=0)
+		OR EXISTS(SELECT 1 FROM jobs WHERE target_server_id=? AND state=? AND kind<>'update-node' AND action_json IS NOT NULL AND expires_at>? AND cancel_requested=0 AND lease_expires_at IS NOT NULL AND lease_expires_at<=?)`,
+		string(serverID), string(contracts.JobQueued), FormatPersistedTime(now),
+		string(serverID), string(contracts.JobRunning), FormatPersistedTime(now), FormatPersistedTime(now)).Scan(&candidate); err != nil {
 		return JobLease{}, false, err
 	}
 	if candidate == 0 {

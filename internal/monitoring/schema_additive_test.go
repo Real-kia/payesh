@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A bounded deletion must not sort the entire history while holding the
@@ -184,5 +185,42 @@ func TestServerDeletionCascadesUseIndexes(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows.Close()
+	}
+}
+
+// Each connected node polls for queued actions every second, so the check
+// must seek that node's jobs by state instead of walking its whole history.
+func TestActionJobPollUsesTargetIndex(t *testing.T) {
+	store := openDiskStore(t)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, ok, err := store.LeaseNextActionJob(t.Context(), "server-local-0001", now, time.Minute); err != nil || ok {
+		t.Fatalf("lease on an empty store = %v, %v", ok, err)
+	}
+	rows, err := store.db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM jobs WHERE target_server_id=? AND state=? AND kind<>'update-node' AND action_json IS NOT NULL AND expires_at>? AND cancel_requested=0)
+		OR EXISTS(SELECT 1 FROM jobs WHERE target_server_id=? AND state=? AND kind<>'update-node' AND action_json IS NOT NULL AND expires_at>? AND cancel_requested=0 AND lease_expires_at IS NOT NULL AND lease_expires_at<=?)`,
+		"server-0001", "queued", "2026", "server-0001", "running", "2026", "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	searches := 0
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(detail, "jobs") && !strings.HasPrefix(detail, "SCALAR") {
+			if detail != "SEARCH jobs USING INDEX jobs_target_state (target_server_id=? AND state=?)" {
+				t.Errorf("action poll step = %q", detail)
+			}
+			searches++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if searches != 2 {
+		t.Fatalf("expected two indexed searches, got %d", searches)
 	}
 }

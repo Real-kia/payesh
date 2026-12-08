@@ -203,6 +203,9 @@ var additiveIndexes = []additiveIndex{
 	{name: "alert_history_alert", ddl: `CREATE INDEX IF NOT EXISTS alert_history_alert ON alert_history(alert_id)`},
 	{name: "server_authority_transitions_server", ddl: `CREATE INDEX IF NOT EXISTS server_authority_transitions_server ON server_authority_transitions(server_id)`},
 	{name: "relay_grants_target", ddl: `CREATE INDEX IF NOT EXISTS relay_grants_target ON relay_grants(target_server_id)`},
+	// Every connected node polls for its queued actions each second. Without
+	// this, the poll walks every unexpired job of every node.
+	{name: "jobs_target_state", ddl: `CREATE INDEX IF NOT EXISTS jobs_target_state ON jobs(target_server_id, state)`},
 }
 
 // applyAdditiveSchema brings any database up to the additive layout in one

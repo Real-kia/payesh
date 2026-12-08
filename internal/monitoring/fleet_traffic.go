@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,10 +26,10 @@ const (
 )
 
 // ValidFleetFineSeconds reports whether seconds is a supported fine-resolution
-// bucket: 15 or 30 seconds, one minute, or the default five minutes.
+// bucket: 15, 20 or 30 seconds, one minute, or the default five minutes.
 func ValidFleetFineSeconds(seconds int) bool {
 	switch seconds {
-	case 15, 30, 60, MidRollupSeconds:
+	case 15, 20, 30, 60, MidRollupSeconds:
 		return true
 	}
 	return false
@@ -201,29 +202,156 @@ func (s *Store) readFleetTrafficPoints(ctx context.Context, query string, args .
 	return points, rows.Err()
 }
 
+// fleetChangeTracker remembers what the previous capture pass already saw.
+// Buckets missing servers are rebuilt only when samples stored since then, or
+// rollups rebuilt or still queued since then, can add to them. Rebuilding them
+// on every pass rescanned hours of raw samples twice a minute whenever a node
+// never reports traffic, which keeps those buckets partial for good.
+type fleetChangeTracker struct {
+	mu sync.Mutex
+	// fullAt is when every revisable bucket was last rebuilt; zero forces it.
+	fullAt time.Time
+	// rowid is the newest metric_samples row the previous pass saw.
+	rowid int64
+	// pending is the oldest rollup bucket still queued after that pass.
+	pending time.Time
+
+	touchedMu sync.Mutex
+	// touched is the oldest rollup bucket written since the previous pass.
+	touched time.Time
+}
+
+// fleetFullRevision bounds how long a change this process cannot observe,
+// such as rollups written by another process, waits to be revisited.
+const fleetFullRevision = 30 * time.Minute
+
+func (t *fleetChangeTracker) touch(start time.Time) {
+	t.touchedMu.Lock()
+	if t.touched.IsZero() || start.Before(t.touched) {
+		t.touched = start
+	}
+	t.touchedMu.Unlock()
+}
+
+func (t *fleetChangeTracker) takeTouched() time.Time {
+	t.touchedMu.Lock()
+	defer t.touchedMu.Unlock()
+	touched := t.touched
+	t.touched = time.Time{}
+	return touched
+}
+
+// fleetChangedSince reports the oldest time new data can affect, whether any
+// change exists, and the newest sample row. A zero time with changed set
+// means everything may have changed.
+func (s *Store) fleetChangedSince(ctx context.Context, now time.Time) (time.Time, bool, int64, error) {
+	tracker := &s.fleetChanges
+	touched := tracker.takeTouched()
+	var newest int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(rowid),0) FROM metric_samples`).Scan(&newest); err != nil {
+		return time.Time{}, false, 0, err
+	}
+	// A deleted newest row lets SQLite reuse row ids; start over then.
+	if tracker.fullAt.IsZero() || now.Sub(tracker.fullAt) >= fleetFullRevision || now.Before(tracker.fullAt) || newest < tracker.rowid {
+		return time.Time{}, true, newest, nil
+	}
+	var observed sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT MIN(observed_at) FROM metric_samples WHERE rowid>? AND rowid<=?`, tracker.rowid, newest).Scan(&observed); err != nil {
+		return time.Time{}, false, 0, err
+	}
+	queued, err := s.oldestQueuedRollup(ctx, now)
+	if err != nil {
+		return time.Time{}, false, 0, err
+	}
+	var from time.Time
+	changed := false
+	for _, at := range []time.Time{tracker.pending, touched} {
+		if !at.IsZero() && (!changed || at.Before(from)) {
+			from, changed = at, true
+		}
+	}
+	for _, value := range []string{observed.String, queued} {
+		if value == "" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			return time.Time{}, true, newest, nil
+		}
+		if !changed || at.Before(from) {
+			from, changed = at, true
+		}
+	}
+	return from, changed, newest, nil
+}
+
+// oldestQueuedRollup ignores unfinished hours: the worker keeps them queued
+// between paced rebuilds, and fleet totals never read an unfinished hour.
+func (s *Store) oldestQueuedRollup(ctx context.Context, now time.Time) (string, error) {
+	var oldest string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(bucket_start),'') FROM rollup_rebuild_queue WHERE NOT (bucket_seconds=? AND bucket_start>?)`,
+		HourRollupSeconds, FormatPersistedTime(now.UTC().Add(-time.Hour))).Scan(&oldest)
+	return oldest, err
+}
+
 func (s *Store) captureFleetTraffic(ctx context.Context, now time.Time) error {
 	fine, err := s.FleetTrafficFineSeconds(ctx)
 	if err != nil {
 		return err
 	}
-	return errors.Join(
+	tracker := &s.fleetChanges
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	changedFrom, changed, newest, err := s.fleetChangedSince(ctx, now)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(
 		s.captureFleetTrafficBuckets(ctx, now, time.Duration(fine)*time.Second, time.Minute, fleetFineRetention,
-			"next_five_minutes", "fleet_traffic_five_minutes", "fleet_traffic_five_minutes"),
+			"next_five_minutes", "fleet_traffic_five_minutes", "fleet_traffic_five_minutes", changedFrom, changed),
 		s.captureFleetTrafficBuckets(ctx, now, time.Hour, 5*time.Minute, fleetTrafficRetention,
-			"next_hour", "fleet_traffic_hours", "fleet_traffic_tag_hours"),
-	)
+			"next_hour", "fleet_traffic_hours", "fleet_traffic_tag_hours", changedFrom, changed),
+	); err != nil {
+		// Revisit everything next time rather than lose this pass's changes.
+		tracker.fullAt = time.Time{}
+		return err
+	}
+	// Rollups still queued change after this pass, so the next one revisits them.
+	queued, err := s.oldestQueuedRollup(ctx, now)
+	if err != nil {
+		tracker.fullAt = time.Time{}
+		return err
+	}
+	tracker.pending = time.Time{}
+	if queued != "" {
+		if tracker.pending, err = time.Parse(time.RFC3339Nano, queued); err != nil {
+			tracker.fullAt = time.Time{}
+			return err
+		}
+	}
+	if changed && changedFrom.IsZero() {
+		tracker.fullAt = now
+	}
+	tracker.rowid = newest
+	return nil
 }
 
-// Save completed buckets and advance the cursor in the same transaction.
-// Recent saved buckets that lack servers are recomputed, and a direction is
-// replaced only when more servers now report it.
-func (s *Store) captureFleetTrafficBuckets(ctx context.Context, now time.Time, bucket, grace, retention time.Duration, cursor, fleetTable, tagTable string) error {
+func (s *Store) captureFleetTrafficBuckets(ctx context.Context, now time.Time, bucket, grace, retention time.Duration, cursor, fleetTable, tagTable string, changedFrom time.Time, changed bool) error {
 	end := now.UTC().Add(-grace).Truncate(bucket)
 	endText := FormatPersistedTime(end)
 	cutoff := FormatPersistedTime(now.UTC().Truncate(bucket).Add(-retention))
 	reviseFrom := FormatPersistedTime(end.Add(-max(fleetRevisionWindow, 24*bucket)))
 	if reviseFrom < cutoff {
 		reviseFrom = cutoff
+	}
+	// Saved buckets can only gain servers from data stored since the last
+	// pass. A changed sample also bounds intervals reaching into earlier buckets.
+	if !changed {
+		reviseFrom = endText
+	} else if !changedFrom.IsZero() {
+		if from := FormatPersistedTime(changedFrom.UTC().Add(-fleetSampleMargin - bucket).Truncate(bucket)); from > reviseFrom {
+			reviseFrom = from
+		}
 	}
 	// The fine table holds buckets of more than one length. Only buckets of
 	// the length being captured are revisited.

@@ -450,3 +450,154 @@ func TestFleetTrafficFifteenSecondBucketsFromSamples(t *testing.T) {
 		}
 	}
 }
+
+// Partial buckets are rebuilt only when stored data can change them; a late
+// server's samples still revise them before the periodic full revision.
+func TestFleetTrafficRevisesPartialBucketsOnlyAfterNewData(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenStore(ctx, ":memory:", StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	ids := []contracts.ServerID{"server-fleet-0001", "server-fleet-0002"}
+	for _, id := range ids {
+		server := testServer()
+		server.ID = id
+		check(store.EnsureServer(ctx, server))
+	}
+	check(store.SetFleetTrafficEnabled(ctx, true, base))
+	check(store.SetFleetTrafficFineSeconds(ctx, 60))
+	ingest := func(id contracts.ServerID) {
+		t.Helper()
+		var samples []contracts.NodeMetricSample
+		for index := range 40 {
+			at := base.Add(time.Duration(index)*15*time.Second + 10*time.Second)
+			sample := testNodeSample(uint64(index+1), at, 1, strconv.Itoa(1000000+index*1500))
+			sample.ServerID = id
+			samples = append(samples, sample)
+		}
+		_, err := store.IngestNodeBatch(ctx, id, samples, nil, samples[len(samples)-1].ObservedAt)
+		check(err)
+		check(store.drainRollupQueue(ctx))
+	}
+	firstMinute := func(now time.Time) FleetTrafficHour {
+		t.Helper()
+		history, err := store.FleetTrafficHistory(ctx, now)
+		check(err)
+		for _, point := range history.FiveMinutes {
+			if point.Seconds == 60 && point.Start.Equal(base.Add(time.Minute)) {
+				return point
+			}
+		}
+		t.Fatalf("missing the 00:01 bucket: %+v", history.FiveMinutes)
+		return FleetTrafficHour{}
+	}
+
+	ingest(ids[0])
+	now := base.Add(12 * time.Minute)
+	check(store.captureFleetTraffic(ctx, now))
+	if point := firstMinute(now); point.DownloadServers != 1 || point.ServerCount != 2 {
+		t.Fatalf("first pass = %+v, want 1 of 2 servers", point)
+	}
+	now = now.Add(30 * time.Second)
+	store.fleetChanges.mu.Lock()
+	_, changed, _, err := store.fleetChangedSince(ctx, now)
+	store.fleetChanges.mu.Unlock()
+	check(err)
+	if changed {
+		t.Fatal("a pass without new data would rescan partial buckets")
+	}
+	ingest(ids[1])
+	check(store.captureFleetTraffic(ctx, now))
+	if point := firstMinute(now); point.DownloadServers != 2 || point.DownloadBytes == nil || *point.DownloadBytes != "12000" {
+		t.Fatalf("late server was not added: %+v", point)
+	}
+}
+
+// The worker rebuilds an unfinished hour at most every few minutes, rebuilds
+// it once the hour ends, and reads still see it current in between.
+func TestRollupWorkerPacesUnfinishedHour(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenStore(ctx, ":memory:", StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !ValidFleetFineSeconds(20) {
+		t.Fatal("20-second fleet records are not accepted")
+	}
+	server := testServer()
+	check(store.EnsureServer(ctx, server))
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	sequence := uint64(0)
+	ingest := func(from, to time.Duration) {
+		t.Helper()
+		var samples []contracts.NodeMetricSample
+		for at := from; at < to; at += 15 * time.Second {
+			sequence++
+			samples = append(samples, testNodeSample(sequence, base.Add(at), 1, strconv.FormatUint(1000000+sequence*1500, 10)))
+		}
+		_, err := store.IngestNodeBatch(ctx, server.ID, samples, nil, samples[len(samples)-1].ObservedAt)
+		check(err)
+	}
+	queuedHour := func() bool {
+		t.Helper()
+		var queued bool
+		check(store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rollup_rebuild_queue WHERE server_id=? AND bucket_seconds=? AND bucket_start=?)`,
+			string(server.ID), HourRollupSeconds, FormatPersistedTime(base)).Scan(&queued))
+		return queued
+	}
+	hourSamples := func() int {
+		t.Helper()
+		var count int
+		check(store.db.QueryRowContext(ctx, `SELECT sample_count FROM metric_rollups WHERE server_id=? AND metric='cpu.utilization' AND bucket_seconds=? AND bucket_start=?`,
+			string(server.ID), HourRollupSeconds, FormatPersistedTime(base)).Scan(&count))
+		return count
+	}
+
+	ingest(0, 10*time.Minute)
+	check(store.drainRollupQueueAt(ctx, base.Add(10*time.Minute)))
+	if queuedHour() || hourSamples() != 40 {
+		t.Fatalf("first pass did not build the hour: queued=%v samples=%d", queuedHour(), hourSamples())
+	}
+	ingest(10*time.Minute, 12*time.Minute)
+	check(store.drainRollupQueueAt(ctx, base.Add(12*time.Minute)))
+	if !queuedHour() || hourSamples() != 40 {
+		t.Fatalf("unfinished hour rebuilt again within the interval: queued=%v samples=%d", queuedHour(), hourSamples())
+	}
+	check(store.drainRollupQueueAt(ctx, base.Add(15*time.Minute)))
+	if queuedHour() || hourSamples() != 48 {
+		t.Fatalf("unfinished hour not rebuilt after the interval: queued=%v samples=%d", queuedHour(), hourSamples())
+	}
+	ingest(12*time.Minute, 60*time.Minute)
+	check(store.drainRollupQueueAt(ctx, base.Add(16*time.Minute)))
+	if !queuedHour() {
+		t.Fatal("unfinished hour rebuilt again within the interval")
+	}
+	// A read rebuilds it on demand.
+	rollups, _, _, err := store.QueryRollups(ctx, server.ID, base, base.Add(time.Hour), HourRollupSeconds, 100, "")
+	check(err)
+	if queuedHour() || hourSamples() != 240 || len(rollups) == 0 {
+		t.Fatalf("read did not rebuild the queued hour: queued=%v samples=%d", queuedHour(), hourSamples())
+	}
+	// Once the hour ends it is rebuilt on the next pass, whatever the pacing.
+	ingest(60*time.Minute, 61*time.Minute)
+	check(store.drainRollupQueueAt(ctx, base.Add(61*time.Minute)))
+	if queuedHour() {
+		t.Fatal("finished hour left queued")
+	}
+}

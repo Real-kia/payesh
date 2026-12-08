@@ -90,13 +90,13 @@ nodes with frozen or relinquished cutover authority.
 
 When **Save fleet traffic history** is on, the hub keeps fine-resolution fleet
 bandwidth for 24 hours and hourly totals for 30 days. The owner can choose
-**5 minutes** (default), **1 minute**, **30 seconds** or **15 seconds** for the
+**5 minutes** (default), **1 minute**, **30 seconds**, **20 seconds** or **15 seconds** for the
 fine records. Records under five minutes are built from raw samples, so they
 need a sampling interval no longer than the record (well under a minute for
 one-minute records); in storage-saving mode they may show gaps. Changing the detail keeps
 existing records; new records start at the next boundary. The setting is
 available through `GET`/`PUT /api/v1/settings/fleet-traffic` as `fine_seconds`
-(`15`, `30`, `60` or `300`).
+(`15`, `20`, `30`, `60` or `300`).
 
 ## Server country flags
 

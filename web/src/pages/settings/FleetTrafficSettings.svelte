@@ -59,6 +59,7 @@
         <option value={300}>5 minutes</option>
         <option value={60}>1 minute</option>
         <option value={30}>30 seconds</option>
+        <option value={20}>20 seconds</option>
         <option value={15}>15 seconds</option>
       </select>
     </label>

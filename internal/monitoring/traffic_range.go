@@ -3,6 +3,7 @@ package monitoring
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"strconv"
 	"time"
@@ -27,6 +28,14 @@ type TrafficRange struct {
 func (s *Store) QueryTrafficRange(ctx context.Context, id contracts.ServerID, from, to time.Time) (TrafficRange, error) {
 	if !validStoreServerID(id) || from.IsZero() || !to.After(from) || to.Sub(from) > 90*24*time.Hour || !from.Equal(from.Truncate(time.Hour)) || !to.Equal(to.Truncate(time.Hour)) {
 		return TrafficRange{}, errors.New("choose whole-hour bounds spanning at most 90 days")
+	}
+	// The background worker leaves an unfinished hour queued between its
+	// paced rebuilds, so bring queued buckets up to date before summing.
+	if err := s.materializeQueuedRollups(ctx, id); err != nil {
+		if ctx.Err() != nil {
+			return TrafficRange{}, ctx.Err()
+		}
+		return TrafficRange{}, fmt.Errorf("%w: %v", ErrRollupsPending, err)
 	}
 	var pending int
 	if err := s.readDB().QueryRowContext(ctx, `SELECT count(*) FROM rollup_rebuild_queue WHERE server_id=?`, string(id)).Scan(&pending); err != nil {

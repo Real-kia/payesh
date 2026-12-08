@@ -102,6 +102,10 @@ type Store struct {
 	// deleting holds servers whose history is still being purged in the
 	// background. They are hidden from reads so a delete feels instant.
 	deleting sync.Map
+	// fleetChanges tracks which saved fleet traffic buckets can still change.
+	fleetChanges fleetChangeTracker
+	// currentHours paces background rebuilds of each server's unfinished hour.
+	currentHours currentHourPacer
 }
 
 const readerConnections = 4
@@ -1994,13 +1998,68 @@ type rollupTarget struct {
 const maxRollupWindowSamples = 10000
 
 func (s *Store) materializeRollups(ctx context.Context, serverID contracts.ServerID, samples []contracts.MetricSample) error {
+	_, err := s.materializeRollupsAt(ctx, serverID, samples, time.Time{})
+	return err
+}
+
+// currentHourRebuildInterval is how often the background worker rebuilds a
+// server's unfinished hour. Every new sample dirties it, and rebuilding it
+// from up to an hour of raw samples every pass was the worker's main cost.
+// Reads still rebuild it first, so charts never show it stale.
+const currentHourRebuildInterval = 5 * time.Minute
+
+type currentHourPacer struct {
+	mu    sync.Mutex
+	built map[currentHourKey]time.Time
+}
+
+type currentHourKey struct {
+	server contracts.ServerID
+	start  time.Time
+}
+
+// due reports whether the worker should rebuild target now. Finished hours
+// and shorter buckets are always due.
+func (p *currentHourPacer) due(server contracts.ServerID, target rollupTarget, now time.Time) bool {
+	if now.IsZero() || target.seconds != HourRollupSeconds || !target.start.Add(time.Hour).After(now) {
+		return true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	built, ok := p.built[currentHourKey{server, target.start}]
+	return !ok || now.Sub(built) >= currentHourRebuildInterval || now.Before(built)
+}
+
+func (p *currentHourPacer) record(server contracts.ServerID, target rollupTarget, now time.Time) {
+	if now.IsZero() || target.seconds != HourRollupSeconds || !target.start.Add(time.Hour).After(now) {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.built == nil {
+		p.built = make(map[currentHourKey]time.Time)
+	}
+	for key := range p.built {
+		if !key.start.Add(time.Hour).After(now) {
+			delete(p.built, key)
+		}
+	}
+	p.built[currentHourKey{server, target.start}] = now
+}
+
+// materializeRollupsAt rebuilds queued and sample-touched buckets. With a
+// non-zero now it leaves an unfinished hour queued until it is due, and
+// reports whether due work is left beyond this call's batch limit.
+func (s *Store) materializeRollupsAt(ctx context.Context, serverID contracts.ServerID, samples []contracts.MetricSample, now time.Time) (bool, error) {
 	targets := make(map[rollupTarget]struct{}, len(samples)*6)
 	queuedTargets, err := s.queuedRollupTargets(ctx, serverID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, target := range queuedTargets {
-		targets[target] = struct{}{}
+		if s.currentHours.due(serverID, target, now) {
+			targets[target] = struct{}{}
+		}
 	}
 	for _, sample := range samples {
 		for _, seconds := range rollupTierSeconds {
@@ -2013,13 +2072,13 @@ func (s *Store) materializeRollups(ctx context.Context, serverID contracts.Serve
 		// buckets later. Recompute the endpoint's bucket too; otherwise the old
 		// predecessor delta remains there while the newly inserted interval is
 		// added again in the late sample's neighborhood.
-		nextSample, found, err := s.nextRollupSample(ctx, serverID, sample)
+		nextObserved, found, err := s.nextRollupObservedAt(ctx, serverID, sample)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if found {
 			for _, seconds := range rollupTierSeconds {
-				targets[rollupTarget{start: nextSample.ObservedAt.UTC().Truncate(time.Duration(seconds) * time.Second), seconds: seconds}] = struct{}{}
+				targets[rollupTarget{start: nextObserved.UTC().Truncate(time.Duration(seconds) * time.Second), seconds: seconds}] = struct{}{}
 			}
 		}
 	}
@@ -2034,27 +2093,28 @@ func (s *Store) materializeRollups(ctx context.Context, serverID contracts.Serve
 		return orderedTargets[i].start.Before(orderedTargets[j].start)
 	})
 	const maxTargetsPerMaterialize = 100
-	if len(orderedTargets) > maxTargetsPerMaterialize {
+	more := len(orderedTargets) > maxTargetsPerMaterialize
+	if more {
 		orderedTargets = orderedTargets[:maxTargetsPerMaterialize]
 	}
 	if len(orderedTargets) == 0 {
-		return nil
+		return false, nil
 	}
 	gaps, gapsTruncated, err := s.queryRollupGaps(ctx, serverID)
 	if err != nil {
 		_ = s.enqueueRollupTargets(ctx, serverID, orderedTargets)
-		return err
+		return false, err
 	}
 
 	for index, target := range orderedTargets {
 		window, truncated, err := s.queryRollupSamples(ctx, serverID, target.start, target.seconds)
 		if err != nil {
 			_ = s.enqueueRollupTargets(ctx, serverID, orderedTargets[index:])
-			return err
+			return false, err
 		}
 		if len(window) == 0 {
 			if err := s.removeQueuedRollupTarget(ctx, serverID, target); err != nil {
-				return err
+				return false, err
 			}
 			continue
 		}
@@ -2077,15 +2137,16 @@ func (s *Store) materializeRollups(ctx context.Context, serverID contracts.Serve
 			}
 			if err := s.PutRollups(ctx, selected[:batchSize]); err != nil {
 				_ = s.enqueueRollupTargets(ctx, serverID, orderedTargets[index:])
-				return err
+				return false, err
 			}
 			selected = selected[batchSize:]
 		}
 		if err := s.removeQueuedRollupTarget(ctx, serverID, target); err != nil {
-			return err
+			return false, err
 		}
+		s.currentHours.record(serverID, target, now)
 	}
-	return nil
+	return more, nil
 }
 
 // materializeQueuedRollups retries queued rollup work before a read. The
@@ -2146,13 +2207,13 @@ func (s *Store) queueIngestRollupTargets(ctx context.Context, serverID contracts
 				set[rollupTarget{start: bucket.Add(-duration), seconds: seconds}] = struct{}{}
 			}
 		}
-		next, found, err := s.nextRollupSample(ctx, serverID, sample)
+		next, found, err := s.nextRollupObservedAt(ctx, serverID, sample)
 		if err != nil {
 			return err
 		}
 		if found {
 			for _, seconds := range rollupTierSeconds {
-				set[rollupTarget{start: next.ObservedAt.UTC().Truncate(time.Duration(seconds) * time.Second), seconds: seconds}] = struct{}{}
+				set[rollupTarget{start: next.UTC().Truncate(time.Duration(seconds) * time.Second), seconds: seconds}] = struct{}{}
 			}
 		}
 	}
@@ -2173,7 +2234,7 @@ func (s *Store) RunRollupWorker(ctx context.Context, interval time.Duration, rep
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			err := errors.Join(s.drainRollupQueue(ctx), s.captureFleetTraffic(ctx, now))
+			err := errors.Join(s.drainRollupQueueAt(ctx, now.UTC()), s.captureFleetTraffic(ctx, now))
 			if err != nil && ctx.Err() == nil && report != nil {
 				report(err)
 			}
@@ -2182,6 +2243,12 @@ func (s *Store) RunRollupWorker(ctx context.Context, interval time.Duration, rep
 }
 
 func (s *Store) drainRollupQueue(ctx context.Context) error {
+	return s.drainRollupQueueAt(ctx, time.Time{})
+}
+
+// drainRollupQueueAt rebuilds every server's queued buckets. A non-zero now
+// paces unfinished hours (see currentHourRebuildInterval).
+func (s *Store) drainRollupQueueAt(ctx context.Context, now time.Time) error {
 	rows, err := s.readDB().QueryContext(ctx, `SELECT DISTINCT server_id FROM rollup_rebuild_queue`)
 	if err != nil {
 		return err
@@ -2201,14 +2268,14 @@ func (s *Store) drainRollupQueue(ctx context.Context) error {
 	var firstErr error
 	for _, id := range servers {
 		for round := 0; round < 10; round++ {
-			if err := s.materializeRollups(ctx, id, nil); err != nil {
+			more, err := s.materializeRollupsAt(ctx, id, nil, now)
+			if err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}
 				break
 			}
-			var pending bool
-			if err := s.readDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rollup_rebuild_queue WHERE server_id=?)`, string(id)).Scan(&pending); err != nil || !pending {
+			if !more {
 				break
 			}
 		}
@@ -2236,7 +2303,7 @@ func (s *Store) enqueueRollupTargets(ctx context.Context, serverID contracts.Ser
 func (s *Store) queueRollupRecovery(ctx context.Context, serverID contracts.ServerID, samples []contracts.MetricSample) error {
 	targets := rollupTargetsForSamples(samples)
 	for _, sample := range samples {
-		next, found, err := s.nextRollupSample(ctx, serverID, sample)
+		next, found, err := s.nextRollupObservedAt(ctx, serverID, sample)
 		if err != nil {
 			// Recovery queueing itself must remain best-effort when one malformed
 			// boundary row is what caused the original lookup failure. Existing
@@ -2247,7 +2314,7 @@ func (s *Store) queueRollupRecovery(ctx context.Context, serverID contracts.Serv
 			continue
 		}
 		for _, seconds := range rollupTierSeconds {
-			targets = append(targets, rollupTarget{start: next.ObservedAt.UTC().Truncate(time.Duration(seconds) * time.Second), seconds: seconds})
+			targets = append(targets, rollupTarget{start: next.UTC().Truncate(time.Duration(seconds) * time.Second), seconds: seconds})
 		}
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT bucket_start,bucket_seconds FROM metric_rollups WHERE server_id=?`, string(serverID))
@@ -2300,45 +2367,22 @@ func (s *Store) removeQueuedRollupTarget(ctx context.Context, serverID contracts
 	return err
 }
 
-func (s *Store) nextRollupSample(ctx context.Context, serverID contracts.ServerID, sample contracts.MetricSample) (contracts.MetricSample, bool, error) {
-	const selectMetrics = `SELECT server_id,collector_epoch,sequence,observed_at,received_at,COALESCE(timestamp_uncertainty,''),values_json,COALESCE(counters_json,'{}'),COALESCE(units_json,'{}'),COALESCE(validity_json,'{}') FROM metric_samples WHERE server_id=?`
+// nextRollupObservedAt returns when the sample following sample was observed.
+// Callers only need its time, so this reads the time index and never decodes
+// the stored row, which runs for every ingested sample.
+func (s *Store) nextRollupObservedAt(ctx context.Context, serverID contracts.ServerID, sample contracts.MetricSample) (time.Time, bool, error) {
 	sequence := strconv.FormatUint(sample.Sequence, 10)
-	query := selectMetrics + ` AND (observed_at > ? OR (observed_at = ? AND (length(sequence) > ? OR (length(sequence) = ? AND (sequence > ? OR (sequence = ? AND collector_epoch > ?)))))) ORDER BY observed_at ASC, length(sequence) ASC, sequence ASC, collector_epoch ASC LIMIT 1`
-	row := s.db.QueryRowContext(ctx, query, string(serverID), FormatPersistedTime(sample.ObservedAt), FormatPersistedTime(sample.ObservedAt), len(sequence), len(sequence), sequence, sequence, string(sample.CollectorEpoch))
-	var server, epoch, observed, received, uncertainty, values, counters, units, validity string
-	var sequenceValue string
-	if err := row.Scan(&server, &epoch, &sequenceValue, &observed, &received, &uncertainty, &values, &counters, &units, &validity); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return contracts.MetricSample{}, false, nil
-		}
-		return contracts.MetricSample{}, false, err
+	var observed sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT MIN(observed_at) FROM metric_samples WHERE server_id=? AND (observed_at > ? OR (observed_at = ? AND (length(sequence) > ? OR (length(sequence) = ? AND (sequence > ? OR (sequence = ? AND collector_epoch > ?))))))`,
+		string(serverID), FormatPersistedTime(sample.ObservedAt), FormatPersistedTime(sample.ObservedAt), len(sequence), len(sequence), sequence, sequence, string(sample.CollectorEpoch)).Scan(&observed)
+	if err != nil || !observed.Valid {
+		return time.Time{}, false, err
 	}
-	parsedSequence, err := strconv.ParseUint(sequenceValue, 10, 64)
+	parsed, err := time.Parse(time.RFC3339Nano, observed.String)
 	if err != nil {
-		return contracts.MetricSample{}, false, err
+		return time.Time{}, false, err
 	}
-	parsedObserved, err := time.Parse(time.RFC3339Nano, observed)
-	if err != nil {
-		return contracts.MetricSample{}, false, err
-	}
-	parsedReceived, err := time.Parse(time.RFC3339Nano, received)
-	if err != nil {
-		return contracts.MetricSample{}, false, err
-	}
-	result := contracts.MetricSample{ServerID: contracts.ServerID(server), CollectorEpoch: contracts.CollectorEpoch(epoch), Sequence: parsedSequence, ObservedAt: parsedObserved, ReceivedAt: parsedReceived, TimestampUncertainty: uncertainty}
-	if err := json.Unmarshal([]byte(values), &result.Values); err != nil {
-		return contracts.MetricSample{}, false, err
-	}
-	if err := json.Unmarshal([]byte(counters), &result.Counters); err != nil {
-		return contracts.MetricSample{}, false, err
-	}
-	if err := json.Unmarshal([]byte(units), &result.Units); err != nil {
-		return contracts.MetricSample{}, false, err
-	}
-	if err := json.Unmarshal([]byte(validity), &result.Validity); err != nil {
-		return contracts.MetricSample{}, false, err
-	}
-	return result, true, nil
+	return parsed, true, nil
 }
 
 func (s *Store) queryRollupSamples(ctx context.Context, serverID contracts.ServerID, bucketStart time.Time, bucketSeconds int) ([]contracts.MetricSample, bool, error) {
@@ -3291,7 +3335,14 @@ func (s *Store) PutRollups(ctx context.Context, rollups []Rollup) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Fleet traffic totals are built from these rollups.
+	for _, rollup := range rollups {
+		s.fleetChanges.touch(rollup.BucketStart.UTC())
+	}
+	return nil
 }
 
 func nullableFloat(value *float64) any {

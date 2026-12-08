@@ -2,7 +2,6 @@ package monitoring
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 )
@@ -52,7 +51,12 @@ func TestTrafficRangeRetainedTotalsAndMissingHours(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO rollup_rebuild_queue(server_id,bucket_start,bucket_seconds) VALUES(?,?,3600)`, string(server.ID), FormatPersistedTime(base)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.QueryTrafficRange(ctx, server.ID, base, base.Add(time.Hour)); !errors.Is(err, ErrRollupsPending) {
-		t.Fatalf("pending history presented as current: %v", err)
+	// Queued buckets are rebuilt before the range is summed, never skipped.
+	if _, err := store.QueryTrafficRange(ctx, server.ID, base, base.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var pending int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM rollup_rebuild_queue WHERE server_id=?`, string(server.ID)).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("range answered with %d buckets still queued: %v", pending, err)
 	}
 }
