@@ -891,6 +891,9 @@ paths:
       operationId: getFleetTrafficHistory
       summary: Read saved hourly and five-minute fleet traffic totals
       security: [{ SessionCookie: [] }, { BearerAuth: [] }]
+      parameters:
+        - { name: tag, in: query, required: false, schema: { type: string }, description: Limit totals to servers with this tag (case-insensitive). }
+        - { name: mid_hours, in: query, required: false, schema: { type: integer, minimum: 0, maximum: 168, default: 0 }, description: Also return this many hours of the five-minute tier kept for 7 days. }
       responses:
         '200':
           description: Totals from reliable host counter rollups, with per-direction coverage. Missing intervals are omitted.
@@ -920,6 +923,13 @@ paths:
                     type: array
                     maxItems: 288
                     items: *fleet_traffic_bucket
+                  mid_end: { type: string, format: date-time, description: Exclusive end of the five-minute tier range. Present only when mid_hours is set and records exist. }
+                  mid:
+                    type: array
+                    maxItems: 2016
+                    description: Five-minute totals built from per-server rollups, kept for 7 days.
+                    items: *fleet_traffic_bucket
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /settings/fleet-traffic:
@@ -933,7 +943,7 @@ paths:
     put:
       operationId: updateFleetTrafficSettings
       summary: Change the hub owner's fleet traffic saving preference
-      description: Starts saving with the first full interval after enabling. Disabling stops new saves. Five-minute records expire after 24 hours and hourly records after 30 days.
+      description: Starts saving with the first full interval after enabling. Disabling stops new saves. Detailed records expire after 24 hours, the five-minute tier after 7 days and hourly records after 30 days.
       security: [{ SessionCookie: [], CSRFToken: [] }, { BearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CSRFHeader' }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/FleetTrafficSettings' } } } }

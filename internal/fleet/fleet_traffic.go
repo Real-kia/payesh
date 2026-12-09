@@ -1,7 +1,11 @@
 package fleet
 
 import (
+	"compress/gzip"
+	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Real-kia/payesh/internal/monitoring"
@@ -13,9 +17,29 @@ func (a *API) fleetTraffic(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/v1/fleet/traffic":
 		if r.Method == http.MethodGet {
-			history, err := a.store.FleetTrafficHistoryByTag(ctx, now, r.URL.Query().Get("tag"))
+			midHours := 0
+			if raw := r.URL.Query().Get("mid_hours"); raw != "" {
+				parsed, err := strconv.Atoi(raw)
+				if err != nil || parsed < 0 || parsed > 168 {
+					writeFleetError(w, 400, "invalid_query", "mid_hours must be a whole number from 0 to 168", false)
+					return
+				}
+				midHours = parsed
+			}
+			history, err := a.store.FleetTrafficHistoryDetail(ctx, now, r.URL.Query().Get("tag"), midHours)
 			if err != nil {
 				writeFleetError(w, 503, "traffic_unavailable", "fleet traffic history could not be loaded", true)
+				return
+			}
+			// A week of five-minute points is large; compress it for slow links.
+			if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Vary", "Accept-Encoding")
+				w.WriteHeader(200)
+				zw, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+				_ = json.NewEncoder(zw).Encode(history)
+				_ = zw.Close()
 				return
 			}
 			writeStorageJSON(w, 200, history)

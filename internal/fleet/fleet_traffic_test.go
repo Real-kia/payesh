@@ -44,6 +44,9 @@ func TestFleetTrafficSettingsRequireOwnerAndCSRF(t *testing.T) {
 	check("PUT", settings, `{"fine_seconds":60}`, owner, ownerCSRF, 409)
 	check("PUT", settings, `{"enabled":true}`, owner, ownerCSRF, 200)
 	assertHistory(true)
+	check("GET", history+"?mid_hours=169", "", editor, "", 400)
+	check("GET", history+"?mid_hours=week", "", editor, "", 400)
+	check("GET", history+"?mid_hours=168", "", editor, "", 200)
 	check("PUT", settings, `{"fine_seconds":120}`, owner, ownerCSRF, 400)
 	check("PUT", settings, `{"fine_seconds":60}`, editor, editorCSRF, 403)
 	for _, raw := range [][]byte{check("PUT", settings, `{"fine_seconds":60}`, owner, ownerCSRF, 200), check("GET", settings, "", editor, "", 200)} {

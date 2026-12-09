@@ -168,12 +168,27 @@ var additiveTables = []additiveTable{
   server_count INTEGER NOT NULL,
   PRIMARY KEY (tag, bucket_start)
 )`},
+	// Five-minute fleet totals kept for 7 days, built from per-server rollups.
+	// tag '' is the whole fleet; bucket_seconds is always 300.
+	{name: "fleet_traffic_mid", ddl: `CREATE TABLE IF NOT EXISTS fleet_traffic_mid (
+  tag TEXT NOT NULL,
+  bucket_start TEXT NOT NULL,
+  download_bytes TEXT,
+  upload_bytes TEXT,
+  download_servers INTEGER NOT NULL,
+  upload_servers INTEGER NOT NULL,
+  server_count INTEGER NOT NULL,
+  bucket_seconds INTEGER NOT NULL DEFAULT 300,
+  PRIMARY KEY (tag, bucket_start)
+)`},
 }
 
 var additiveColumns = []additiveColumn{
 	{table: "fleet_traffic_settings", column: "next_five_minutes", ddl: `ALTER TABLE fleet_traffic_settings ADD COLUMN next_five_minutes TEXT NOT NULL DEFAULT ''`},
 	// Length of new fine-resolution fleet traffic buckets, in seconds (60 or 300).
 	{table: "fleet_traffic_settings", column: "fine_seconds", ddl: `ALTER TABLE fleet_traffic_settings ADD COLUMN fine_seconds INTEGER NOT NULL DEFAULT 300`},
+	// Next five-minute bucket of the 7-day tier; '' until the first capture backfills it.
+	{table: "fleet_traffic_settings", column: "next_mid", ddl: `ALTER TABLE fleet_traffic_settings ADD COLUMN next_mid TEXT NOT NULL DEFAULT ''`},
 	{table: "fleet_traffic_five_minutes", column: "bucket_seconds", ddl: `ALTER TABLE fleet_traffic_five_minutes ADD COLUMN bucket_seconds INTEGER NOT NULL DEFAULT 300`},
 	// Days after which relay access a node no longer uses is removed; 0 keeps it.
 	{table: "storage_settings", column: "relay_cleanup_days", ddl: `ALTER TABLE storage_settings ADD COLUMN relay_cleanup_days INTEGER NOT NULL DEFAULT 30`},
@@ -194,6 +209,7 @@ var additiveColumns = []additiveColumn{
 var additiveIndexes = []additiveIndex{
 	{name: "ip_traffic_history_retention", ddl: `CREATE INDEX IF NOT EXISTS ip_traffic_history_retention ON ip_traffic_history(observed_at)`},
 	{name: "fleet_traffic_five_minutes_retention", ddl: `CREATE INDEX IF NOT EXISTS fleet_traffic_five_minutes_retention ON fleet_traffic_five_minutes(bucket_start)`},
+	{name: "fleet_traffic_mid_retention", ddl: `CREATE INDEX IF NOT EXISTS fleet_traffic_mid_retention ON fleet_traffic_mid(bucket_start)`},
 	{name: "fleet_traffic_tag_hours_retention", ddl: `CREATE INDEX IF NOT EXISTS fleet_traffic_tag_hours_retention ON fleet_traffic_tag_hours(bucket_start)`},
 	{name: "metric_samples_retention", ddl: `CREATE INDEX IF NOT EXISTS metric_samples_retention ON metric_samples(observed_at)`},
 	{name: "metric_rollups_retention", ddl: `CREATE INDEX IF NOT EXISTS metric_rollups_retention ON metric_rollups(bucket_start)`},

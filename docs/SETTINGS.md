@@ -89,7 +89,11 @@ nodes with frozen or relinquished cutover authority.
 ## Fleet traffic history
 
 When **Save fleet traffic history** is on, the hub keeps fine-resolution fleet
-bandwidth for 24 hours and hourly totals for 30 days. The owner can choose
+bandwidth for 24 hours, five-minute totals for 7 days and hourly totals for
+30 days. The **Fleet traffic** page draws ranges of 2 to 7 days from the
+five-minute totals. They are built from per-server five-minute summaries, so a
+hub that already recorded fleet traffic fills in the last 7 days (from its
+first hourly record) within about an hour of upgrading. The owner can choose
 **5 minutes** (default), **1 minute**, **30 seconds**, **20 seconds** or **15 seconds** for the
 fine records. Records under five minutes are built from raw samples, so they
 need a sampling interval no longer than the record (well under a minute for

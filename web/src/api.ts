@@ -140,7 +140,8 @@ export type DestinationTestResult = { ok: boolean; status: string; error?: strin
 export type TrafficQuery = { periods: TrafficPeriod[]; next_cursor?: string };
 export type FleetTrafficHour = { start: string; download_bytes: string | null; upload_bytes: string | null; download_servers: number; upload_servers: number; server_count: number; seconds?: number };
 // five_minutes holds the fine-resolution points; fine_seconds is the length of new ones.
-export type FleetTrafficHistory = { enabled: boolean; end: string; hours: FleetTrafficHour[]; five_minute_end?: string; five_minutes?: FleetTrafficHour[]; fine_seconds?: number; tags?: string[] };
+// mid holds five-minute points kept for 7 days, returned when mid_hours is requested.
+export type FleetTrafficHistory = { enabled: boolean; end: string; hours: FleetTrafficHour[]; five_minute_end?: string; five_minutes?: FleetTrafficHour[]; fine_seconds?: number; tags?: string[]; mid_end?: string; mid?: FleetTrafficHour[] };
 export type FleetTrafficSettings = { enabled: boolean; fine_seconds: number };
 export type TrafficUsage = { from: string; to: string; download_bytes: string | null; upload_bytes: string | null; total_bytes: string | null; download_hours: number; upload_hours: number; requested_hours: number };
 export type IPTrafficItem = {
@@ -567,8 +568,9 @@ export class ApiClient {
   }
 
   getStorageSettings(): Promise<StorageStatus> { return this.request<StorageStatus>('/settings/storage'); }
-  getFleetTraffic(signal?: AbortSignal, tag = '') {
-    const query = tag ? '?' + new URLSearchParams({ tag }) : '';
+  getFleetTraffic(signal?: AbortSignal, tag = '', midHours = 0) {
+    const params = new URLSearchParams({ ...(tag ? { tag } : {}), ...(midHours ? { mid_hours: String(midHours) } : {}) });
+    const query = params.toString() ? '?' + params : '';
     return this.request<FleetTrafficHistory>('/fleet/traffic' + query, { signal });
   }
   getFleetTrafficSettings(signal?: AbortSignal) { return this.request<FleetTrafficSettings>('/settings/fleet-traffic', { signal }); }

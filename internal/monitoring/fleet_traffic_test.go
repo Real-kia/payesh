@@ -601,3 +601,98 @@ func TestRollupWorkerPacesUnfinishedHour(t *testing.T) {
 		t.Fatal("finished hour left queued")
 	}
 }
+
+func TestFleetTrafficMidTierBackfillsFromRollups(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "fleet.db"), StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 3, 10, 12, 0, 30, 0, time.UTC)
+	server := testServer()
+	check(store.EnsureServer(ctx, server))
+	_, err = store.SetServerTags(ctx, server.ID, []string{"Edge"})
+	check(err)
+	old := now.Add(-9 * 24 * time.Hour).Truncate(fleetMidBucket)
+	first := now.Add(-72 * time.Hour).Truncate(fleetMidBucket)
+	later := now.Add(-48 * time.Hour).Truncate(fleetMidBucket)
+	for _, start := range []time.Time{old, first, first.Add(fleetMidBucket), later} {
+		check(store.PutRollups(ctx, []Rollup{{
+			ServerID: server.ID, Metric: "net.billing.rx_bytes", BucketStart: start,
+			BucketSeconds: MidRollupSeconds, CounterDelta: "300000", SampleCount: 2, Coverage: "complete",
+		}}))
+	}
+	// A hub that recorded hourly totals before the tier existed has no tier cursor.
+	check(store.SetFleetTrafficEnabled(ctx, true, now))
+	recordedFrom := first.Truncate(time.Hour)
+	_, err = store.db.ExecContext(ctx, `UPDATE fleet_traffic_settings SET next_mid=''`)
+	check(err)
+	_, err = store.db.ExecContext(ctx, `INSERT INTO fleet_traffic_hours (bucket_start,download_bytes,upload_bytes,download_servers,upload_servers,server_count) VALUES (?,NULL,NULL,0,0,1)`,
+		FormatPersistedTime(recordedFrom))
+	check(err)
+	for i := 0; i < 100; i++ {
+		check(store.captureFleetTraffic(ctx, now))
+	}
+	read := func(tag string, hours int) FleetTrafficHistory {
+		t.Helper()
+		history, err := store.FleetTrafficHistoryDetail(ctx, now, tag, hours)
+		check(err)
+		return history
+	}
+	for _, tag := range []string{"", "EDGE"} {
+		history := read(tag, 168)
+		if len(history.Mid) == 0 || history.MidEnd == nil || !history.MidEnd.Equal(now.Truncate(fleetMidBucket)) {
+			t.Fatalf("expected five-minute points for %q: %+v", tag, history.MidEnd)
+		}
+		if !history.Mid[0].Start.Equal(recordedFrom) {
+			t.Fatalf("backfill for %q started at %s, want the first hourly record %s", tag, history.Mid[0].Start, recordedFrom)
+		}
+		recorded := map[time.Time]string{}
+		for _, point := range history.Mid {
+			if point.Seconds != MidRollupSeconds {
+				t.Fatalf("five-minute point has length %d", point.Seconds)
+			}
+			if point.DownloadBytes != nil {
+				recorded[point.Start] = *point.DownloadBytes
+			}
+		}
+		want := map[time.Time]string{first: "300000", first.Add(fleetMidBucket): "300000", later: "300000"}
+		if len(recorded) != len(want) {
+			t.Fatalf("recorded points for %q: %v, want %v", tag, recorded, want)
+		}
+		for start, bytes := range want {
+			if recorded[start] != bytes {
+				t.Fatalf("point %s for %q: %q", start, tag, recorded[start])
+			}
+		}
+	}
+	if day := read("", 24); len(day.Mid) == 0 || len(day.Mid) > 288 || day.Mid[0].Start.Before(now.Truncate(fleetMidBucket).Add(-24*time.Hour)) {
+		t.Fatalf("a 24-hour request returned %d points from %s", len(day.Mid), day.Mid[0].Start)
+	}
+	if none := read("", 0); none.Mid != nil || none.MidEnd != nil {
+		t.Fatalf("the five-minute tier should be omitted unless requested: %+v", none)
+	}
+	// Turning recording off and on starts again at the next bucket, without backfill.
+	check(store.SetFleetTrafficEnabled(ctx, false, now))
+	check(store.SetFleetTrafficEnabled(ctx, true, now))
+	var cursor string
+	check(store.db.QueryRowContext(ctx, `SELECT next_mid FROM fleet_traffic_settings`).Scan(&cursor))
+	if cursor != FormatPersistedTime(now.Truncate(fleetMidBucket).Add(fleetMidBucket)) {
+		t.Fatalf("re-enabled tier cursor %s", cursor)
+	}
+	later8 := now.Add(8 * 24 * time.Hour)
+	check(store.captureFleetTraffic(ctx, later8))
+	var expired int
+	check(store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM fleet_traffic_mid WHERE bucket_start<?`,
+		FormatPersistedTime(later8.Truncate(fleetMidBucket).Add(-fleetMidRetention))).Scan(&expired))
+	if expired != 0 {
+		t.Fatalf("retention left %d expired five-minute rows", expired)
+	}
+}

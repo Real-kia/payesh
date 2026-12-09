@@ -35,14 +35,18 @@
   let error = $state('');
   let retry = $state(0);
 
+  // Multi-day bandwidth draws the 7-day five-minute tier; one request covers every such range.
+  const midHours = $derived(range > 24 && mode === 'Bandwidth' ? 168 : 0);
+
   $effect(() => {
     if (PREVIEW_MODE) return;
     const selectedTag = tag;
+    const selectedMidHours = midHours;
     const controller = new AbortController();
     error = '';
     async function load() {
       try {
-        const result = await apiClient.getFleetTraffic(controller.signal, selectedTag);
+        const result = await apiClient.getFleetTraffic(controller.signal, selectedTag, selectedMidHours);
         if (controller.signal.aborted) return;
         history = result;
         onHistory?.(result);
@@ -63,8 +67,9 @@
 
   const daily = $derived(range > 24);
   // Traffic totals per detailed interval and per hour differ in size, so comparing switches Traffic to hours.
-  const fiveMinute = $derived((range < 24 || (mode === 'Bandwidth' && !daily)) && !(mode === 'Traffic' && compareHours) && !!history?.five_minute_end && !!history.five_minutes?.length);
-  const fineStep = $derived((history?.fine_seconds ?? 300) * 1000);
+  const useMid = $derived(daily && mode === 'Bandwidth' && !!history?.mid_end && !!history.mid?.length);
+  const fiveMinute = $derived(useMid || ((range < 24 || (mode === 'Bandwidth' && !daily)) && !(mode === 'Traffic' && compareHours) && !!history?.five_minute_end && !!history.five_minutes?.length));
+  const fineStep = $derived(useMid ? 300000 : (history?.fine_seconds ?? 300) * 1000);
   const interval = $derived(fiveMinute ? fineStep : hour);
   const fineLabel = (duration: number) => duration === hour ? 'Hourly' : duration < 60000 ? `${duration / 1000}-second` : `${duration / 60000}-minute`;
   function bucketCoverage(timestamp: number): string | undefined {
@@ -72,10 +77,10 @@
   }
 
   const view = $derived.by(() => {
-    const end = Date.parse((fiveMinute ? history?.five_minute_end : history?.end) ?? '');
+    const end = Date.parse((fiveMinute ? (useMid ? history?.mid_end : history?.five_minute_end) : history?.end) ?? '');
     const windowStart = end - range * hour;
     const hourlyPoints = new Map(history?.hours.map((entry) => [Date.parse(entry.start), entry]));
-    const finePoints = new Map(history?.five_minutes?.map((entry) => [Date.parse(entry.start), entry]));
+    const finePoints = new Map((useMid ? history?.mid : history?.five_minutes)?.map((entry) => [Date.parse(entry.start), entry]));
     const buckets: { start: number; duration: number; entry?: FleetTrafficHour }[] = [];
     if (Number.isFinite(end)) {
       // Keep complete hourly buckets until the first fine-resolution record.

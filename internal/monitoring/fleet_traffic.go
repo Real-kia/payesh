@@ -17,6 +17,10 @@ const (
 	fleetTrafficRetention = 30 * 24 * time.Hour
 	fleetFineRetention    = 24 * time.Hour
 	fleetFineBucket       = time.Duration(MidRollupSeconds) * time.Second
+	// The middle tier keeps five-minute totals as long as per-server
+	// five-minute rollups exist, for multi-day charts.
+	fleetMidRetention = 7 * 24 * time.Hour
+	fleetMidBucket    = time.Duration(MidRollupSeconds) * time.Second
 	// Saved buckets missing servers are revisited for at least this long and
 	// at least 24 buckets, so servers whose samples arrive late still join.
 	fleetRevisionWindow = 2 * time.Hour
@@ -55,6 +59,9 @@ type FleetTrafficHistory struct {
 	FiveMinutes []FleetTrafficHour `json:"five_minutes,omitempty"`
 	FineSeconds int                `json:"fine_seconds"`
 	Tags        []string           `json:"tags,omitempty"`
+	// Mid holds five-minute points from the 7-day tier, only when requested.
+	MidEnd *time.Time         `json:"mid_end,omitempty"`
+	Mid    []FleetTrafficHour `json:"mid,omitempty"`
 }
 
 func (s *Store) FleetTrafficEnabled(ctx context.Context) (bool, error) {
@@ -111,8 +118,8 @@ func (s *Store) SetFleetTrafficEnabled(ctx context.Context, enabled bool, now ti
 		_, err := s.db.ExecContext(ctx, `DELETE FROM fleet_traffic_settings WHERE singleton=1`)
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO fleet_traffic_settings (singleton,next_hour,next_five_minutes) VALUES (1,?,?)`,
-		FormatPersistedTime(nextFleetBucket(now, time.Hour)), FormatPersistedTime(nextFleetBucket(now, fleetFineBucket)))
+	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO fleet_traffic_settings (singleton,next_hour,next_five_minutes,next_mid) VALUES (1,?,?,?)`,
+		FormatPersistedTime(nextFleetBucket(now, time.Hour)), FormatPersistedTime(nextFleetBucket(now, fleetFineBucket)), FormatPersistedTime(nextFleetBucket(now, fleetMidBucket)))
 	return err
 }
 
@@ -129,6 +136,12 @@ func (s *Store) FleetTrafficHistory(ctx context.Context, now time.Time) (FleetTr
 }
 
 func (s *Store) FleetTrafficHistoryByTag(ctx context.Context, now time.Time, tag string) (FleetTrafficHistory, error) {
+	return s.FleetTrafficHistoryDetail(ctx, now, tag, 0)
+}
+
+// FleetTrafficHistoryDetail also returns the last midHours (up to 168) of
+// the five-minute tier.
+func (s *Store) FleetTrafficHistoryDetail(ctx context.Context, now time.Time, tag string, midHours int) (FleetTrafficHistory, error) {
 	end := now.UTC().Truncate(time.Hour)
 	result := FleetTrafficHistory{End: end, Hours: []FleetTrafficHour{}}
 	var err error
@@ -177,7 +190,29 @@ func (s *Store) FleetTrafficHistoryByTag(ctx context.Context, now time.Time, tag
 	if len(result.FiveMinutes) > 0 {
 		result.FiveMinuteEnd = &fineEnd
 	}
+	if err != nil || midHours <= 0 {
+		return result, err
+	}
+	midEnd := now.UTC().Truncate(fleetMidBucket)
+	window := min(time.Duration(midHours)*time.Hour, fleetMidRetention)
+	result.Mid, err = s.readFleetTrafficPoints(ctx, `SELECT bucket_start,download_bytes,upload_bytes,download_servers,upload_servers,server_count,bucket_seconds
+		FROM fleet_traffic_mid WHERE tag=? AND bucket_start>=? AND bucket_start<? ORDER BY bucket_start`,
+		strings.ToLower(tag), FormatPersistedTime(midEnd.Add(-window)), FormatPersistedTime(midEnd))
+	if len(result.Mid) > 0 {
+		result.MidEnd = &midEnd
+	}
 	return result, err
+}
+
+// startFleetMidTier begins the five-minute tier of a hub that recorded fleet
+// traffic before the tier existed. Per-server rollups outlive raw samples, so
+// it backfills from the first hourly record of the last 7 days.
+func (s *Store) startFleetMidTier(ctx context.Context, now time.Time) error {
+	cutoff := FormatPersistedTime(now.UTC().Truncate(fleetMidBucket).Add(-fleetMidRetention))
+	_, err := s.db.ExecContext(ctx, `UPDATE fleet_traffic_settings SET next_mid=COALESCE(
+		(SELECT MIN(bucket_start) FROM fleet_traffic_hours WHERE bucket_start>=?), ?) WHERE singleton=1 AND next_mid=''`,
+		cutoff, FormatPersistedTime(nextFleetBucket(now, fleetMidBucket)))
+	return err
 }
 
 func (s *Store) readFleetTrafficPoints(ctx context.Context, query string, args ...any) ([]FleetTrafficHour, error) {
@@ -215,6 +250,8 @@ type fleetChangeTracker struct {
 	rowid int64
 	// pending is the oldest rollup bucket still queued after that pass.
 	pending time.Time
+	// midStarted is set once the five-minute tier's cursor was checked.
+	midStarted bool
 
 	touchedMu sync.Mutex
 	// touched is the oldest rollup bucket written since the previous pass.
@@ -306,11 +343,19 @@ func (s *Store) captureFleetTraffic(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if !tracker.midStarted {
+		if err := s.startFleetMidTier(ctx, now); err != nil {
+			return err
+		}
+		tracker.midStarted = true
+	}
 	if err := errors.Join(
 		s.captureFleetTrafficBuckets(ctx, now, time.Duration(fine)*time.Second, time.Minute, fleetFineRetention,
 			"next_five_minutes", "fleet_traffic_five_minutes", "fleet_traffic_five_minutes", changedFrom, changed),
 		s.captureFleetTrafficBuckets(ctx, now, time.Hour, 5*time.Minute, fleetTrafficRetention,
 			"next_hour", "fleet_traffic_hours", "fleet_traffic_tag_hours", changedFrom, changed),
+		s.captureFleetTrafficBuckets(ctx, now, fleetMidBucket, time.Minute, fleetMidRetention,
+			"next_mid", "fleet_traffic_mid", "fleet_traffic_mid", changedFrom, changed),
 	); err != nil {
 		// Revisit everything next time rather than lose this pass's changes.
 		tracker.fullAt = time.Time{}
