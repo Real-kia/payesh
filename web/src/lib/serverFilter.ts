@@ -12,6 +12,11 @@ const urgency: Record<DisplayState, number> = { failed: 0, unreachable: 1, stale
 
 const offline = (server: PreviewServer) => server.connectionState !== 'connected';
 
+/** The busiest resource, so "Most urgent" ranks healthy servers by how close they are to full. */
+const peakUsage = (server: PreviewServer): number => Math.max(-1, ...(['cpu', 'memory', 'disk', 'swap'] as const)
+  .map((key) => server.metrics[key])
+  .filter((value): value is number => value != null && Number.isFinite(value)));
+
 export function reconcileServerFilter(state: ServerFilterState, tags: string[], countries: string[]): ServerFilterState {
   const tag = state.tag
     ? tags.find((tag) => tag === state.tag) ?? tags.find((tag) => tag.toLowerCase() === state.tag.toLowerCase()) ?? ''
@@ -38,14 +43,14 @@ export function filterServers(servers: PreviewServer[], state: ServerFilterState
     .filter((server) => !query || `${server.name} ${allAddresses(server).join(' ')} ${(server.tags ?? []).join(' ')}`.toLowerCase().includes(query))
     .sort((a, b) => {
       if (state.sort === 'name') return a.name.localeCompare(b.name);
-      if (state.sort === 'urgency') return urgency[a.displayState] - urgency[b.displayState] || a.name.localeCompare(b.name);
+      if (state.sort === 'urgency') return urgency[a.displayState] - urgency[b.displayState] || peakUsage(b) - peakUsage(a) || a.name.localeCompare(b.name);
       return metric(b) - metric(a) || a.name.localeCompare(b.name);
     });
 }
 
 /** Filters are deliberately not persisted: they reset when the page is left or reloaded. */
-export function freshFilter(): ServerFilterState {
-  return { ...defaultFilter };
+export function freshFilter(sort: SortKey = defaultFilter.sort): ServerFilterState {
+  return { ...defaultFilter, sort };
 }
 
 /** Removes filters saved by older versions, which kept them across reloads. */

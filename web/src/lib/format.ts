@@ -50,6 +50,36 @@ export function resourceLevel(value: number | null | undefined): 'normal' | 'war
   return value >= 90 ? 'critical' : value >= 75 ? 'warning' : 'normal';
 }
 
+// Hub time minus browser time, from the last overview. Sample ages are measured
+// against the hub's clock so a browser clock that runs ahead cannot age them.
+let hubClockOffset = 0;
+
+export function setHubClockOffset(generatedAt: string | undefined, receivedAt = Date.now()): void {
+  const hubTime = Date.parse(generatedAt ?? '');
+  if (Number.isFinite(hubTime)) hubClockOffset = hubTime - receivedAt;
+}
+
+export function hubNow(): number {
+  return Date.now() + hubClockOffset;
+}
+
+/**
+ * How old a sample may be and still count as current: a few sampling intervals,
+ * at least 90 seconds, at most 10 minutes, judged from the last few gaps. Hubs in storage-saving mode sample
+ * every minute or slower, so a fixed 90 seconds would hide every rate.
+ */
+export function maxSampleAge(timestamps: readonly number[]): number {
+  const gaps: number[] = [];
+  for (let i = timestamps.length - 1; i > 0 && gaps.length < 6; i--) {
+    const gap = timestamps[i] - timestamps[i - 1];
+    if (gap > 0) gaps.push(gap);
+  }
+  // Too few samples to tell slow sampling from an interruption.
+  if (gaps.length < 3) return 90;
+  gaps.sort((a, b) => a - b);
+  return Math.min(600, Math.max(90, gaps[Math.floor(gaps.length / 2)] * 2.5));
+}
+
 /** Latest bandwidth from the 15 minute history, or null when it is not current. */
 export function currentNetworkRate(server: PreviewServer, direction: 'download' | 'upload'): number | null {
   if (server.freshnessState !== 'fresh') return null;
@@ -57,7 +87,7 @@ export function currentNetworkRate(server: PreviewServer, direction: 'download' 
   const timestamps = history?.timestamps;
   const series = direction === 'download' ? history?.networkRx : history?.networkTx;
   if (!timestamps?.length || !series?.length) return null;
-  const cutoff = PREVIEW_MODE ? -Infinity : Date.now() / 1000 - 90;
+  const cutoff = PREVIEW_MODE ? -Infinity : hubNow() / 1000 - maxSampleAge(timestamps);
   for (let i = Math.min(timestamps.length, series.length) - 1; i >= 0; i--) {
     if (timestamps[i] < cutoff) break;
     const value = series[i];
@@ -76,7 +106,7 @@ export function sumNetworkRate(fleet: PreviewServer[], direction: 'download' | '
 
 export function sampleAge(server: PreviewServer): string {
   if (!server.latestMetricAt) return 'awaiting sample';
-  const seconds = Math.max(0, Math.round((Date.now() - Date.parse(server.latestMetricAt)) / 1000));
+  const seconds = Math.max(0, Math.round((hubNow() - Date.parse(server.latestMetricAt)) / 1000));
   return seconds < 5 ? 'live now' : seconds < 60 ? `${seconds}s ago` : `${Math.floor(seconds / 60)}m ago`;
 }
 

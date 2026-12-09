@@ -2,12 +2,13 @@
   import { ApiError, apiClient, type FleetTrafficHistory, type FleetTrafficHour } from '../api';
   import { PREVIEW_MODE } from '../lib/env';
   import { recentFleetBandwidth } from '../lib/fleet-bandwidth';
+  import { compareDays, compareHourTotal, compareRate, compareTotals, formatChange, hourlyIndex, type ComparePoint } from '../lib/fleet-compare';
   import { formatBytes, sumNetworkRate } from '../lib/format';
   import { formatNetworkRate } from '../network';
   import type { PreviewServer } from '../preview/fixtures';
 
   let { servers, updatedAt, timezone, theme, onAuthExpired, onOpenStorage, tag, label, visible = true,
-    onHistory, mode, range }: {
+    onHistory, mode, range, compareHours = 0, compareLabel = '' }: {
     servers: PreviewServer[];
     updatedAt: number | null;
     timezone: string;
@@ -20,6 +21,9 @@
     onHistory?: (history: FleetTrafficHistory) => void;
     mode: 'Bandwidth' | 'Traffic';
     range: number;
+    /** Hours back to the window drawn for comparison; 0 is off. */
+    compareHours?: number;
+    compareLabel?: string;
   } = $props();
 
   const loadChart = () => import('../TrafficChart.svelte');
@@ -58,7 +62,8 @@
   const hasSavedTraffic = $derived(!!history && (!!history.five_minutes?.length || history.hours.some((entry) => entry.download_bytes !== null || entry.upload_bytes !== null)));
 
   const daily = $derived(range > 24);
-  const fiveMinute = $derived((range < 24 || (mode === 'Bandwidth' && !daily)) && !!history?.five_minute_end && !!history.five_minutes?.length);
+  // Traffic totals per detailed interval and per hour differ in size, so comparing switches Traffic to hours.
+  const fiveMinute = $derived((range < 24 || (mode === 'Bandwidth' && !daily)) && !(mode === 'Traffic' && compareHours) && !!history?.five_minute_end && !!history.five_minutes?.length);
   const fineStep = $derived((history?.fine_seconds ?? 300) * 1000);
   const interval = $derived(fiveMinute ? fineStep : hour);
   const fineLabel = (duration: number) => duration === hour ? 'Hourly' : duration < 60000 ? `${duration / 1000}-second` : `${duration / 60000}-minute`;
@@ -105,6 +110,7 @@
     let recordedFiveMinutes = 0;
     let savedLength = 0;
     let latest: FleetTrafficHour | undefined;
+    let recordedTime = 0;
     for (const { start, duration, entry } of buckets) {
       const rx = entry?.download_bytes ?? null;
       const tx = entry?.upload_bytes ?? null;
@@ -137,6 +143,7 @@
         latest = entry;
         savedLength = timestamps.length;
         recorded++;
+        recordedTime += duration;
         if (duration === hour) recordedHours++;
         else recordedFiveMinutes++;
       }
@@ -149,7 +156,8 @@
     }
     const lengths = new Set(buckets.filter(({ duration, entry }) => duration !== hour && entry).map(({ duration }) => duration));
     const fineLengths = lengths.size > 1 ? [...lengths].sort((a, b) => a - b).map(fineLabel).join(' and ') : fineLabel(lengths.values().next().value ?? interval);
-    return { data: { timestamps, networkRx, networkTx }, coverage, fineLengths, recorded, complete, recordedHours, recordedFiveMinutes, latest, savedLength,
+    return { data: { timestamps, networkRx, networkTx }, coverage, fineLengths, from: buckets[0]?.start ?? end, end,
+      recordedShare: buckets.length ? recordedTime / (end - (buckets[0]?.start ?? end)) : 0, recorded, complete, recordedHours, recordedFiveMinutes, latest, savedLength,
       download: networkRx.some((value) => value !== null) ? download : null,
       upload: networkTx.some((value) => value !== null) ? upload : null };
   });
@@ -159,6 +167,31 @@
     const recordedThrough = view.data.timestamps[view.savedLength - 1] ?? -Infinity;
     const recent = recentFleetBandwidth(scopedServers, recordedThrough, (updatedAt - range * hour) / 1000);
     return recent.networkRx.some((value) => value !== null) || recent.networkTx.some((value) => value !== null) ? recent : undefined;
+  });
+
+  // The earlier window, read from hourly records and lined up with the current one.
+  const comparison = $derived.by(() => {
+    if (!compareHours || !history || !Number.isFinite(view.end)) return undefined;
+    const index = hourlyIndex(history.hours);
+    const offset = compareHours;
+    let at: (timestamp: number) => ComparePoint;
+    if (mode === 'Bandwidth') at = (timestamp) => compareRate(index, timestamp, offset);
+    else if (!daily) at = (timestamp) => compareHourTotal(index, timestamp, offset);
+    else {
+      const days = compareDays(index, view.from, view.end, offset, timezone);
+      at = (timestamp) => days.get(timestamp) ?? [null, null];
+    }
+    const totals = compareTotals(index, view.from, view.end, offset);
+    // A partly recorded window on either side would make any change look dramatic.
+    const comparable = totals.coverage >= 0.9 && view.recordedShare >= 0.9;
+    return {
+      at,
+      totals,
+      comparable,
+      download: comparable ? formatChange(view.download === null ? null : Number(view.download), totals.download) : null,
+      upload: comparable ? formatChange(view.upload === null ? null : Number(view.upload), totals.upload) : null,
+      total: comparable ? formatChange(view.download === null && view.upload === null ? null : Number((view.download ?? 0n) + (view.upload ?? 0n)), totals.download === null && totals.upload === null ? null : (totals.download ?? 0) + (totals.upload ?? 0)) : null
+    };
   });
 
   // Live samples may fill the chart while recording is enabled, but never when it is off.
@@ -171,6 +204,10 @@
     networkTx: view.data.networkTx.slice(0, view.savedLength)
   } : view.data);
 </script>
+
+{#snippet change(text: string | null | undefined, previous: number | null | undefined)}
+  {#if text && previous != null}<small class="change" title={`${compareLabel}: ${formatBytes(previous)}`}>{text} <span>vs {compareLabel}</span></small>{/if}
+{/snippet}
 
 {#if visible}
   <section class:tagged={!!label} aria-label={label}>
@@ -206,18 +243,21 @@
         {/if}
         {#if view.recorded}
           <dl class="totals">
-            <div><dt>Recorded download</dt><dd class="tabular">{view.download === null ? 'Unavailable' : formatBytes(view.download)}</dd></div>
-            <div><dt>Recorded upload</dt><dd class="tabular">{view.upload === null ? 'Unavailable' : formatBytes(view.upload)}</dd></div>
-            <div><dt>Total recorded</dt><dd class="tabular">{formatBytes((view.download ?? 0n) + (view.upload ?? 0n))}</dd></div>
+            <div><dt>Recorded download</dt><dd class="tabular">{view.download === null ? 'Unavailable' : formatBytes(view.download)}{@render change(comparison?.download, comparison?.totals.download)}</dd></div>
+            <div><dt>Recorded upload</dt><dd class="tabular">{view.upload === null ? 'Unavailable' : formatBytes(view.upload)}{@render change(comparison?.upload, comparison?.totals.upload)}</dd></div>
+            <div><dt>Total recorded</dt><dd class="tabular">{formatBytes((view.download ?? 0n) + (view.upload ?? 0n))}{@render change(comparison?.total, comparison && (comparison.totals.download ?? 0) + (comparison.totals.upload ?? 0))}</dd></div>
           </dl>
+          {#if comparison && !comparison.comparable}<p class="muted resolution">{view.recordedShare < 0.9 ? `Only ${Math.round(view.recordedShare * 100)}% of this range is recorded` : `Only ${Math.round(comparison.totals.coverage * 100)}% of the ${compareLabel} is recorded`}, so totals are not compared.</p>{/if}
         {:else}
           <p class="muted resolution">Showing live rates. No recorded history is available for this range.</p>
         {/if}
-        {#if chartLiveData}<p class="muted resolution">{view.recorded ? 'Solid lines show recorded averages. ' : ''}Dashed lines and end markers show live rates from connected servers.</p>{/if}
-        {#key `${mode}-${range}-${timezone}-${theme}-${interval}`}
+        {#if chartLiveData}<p class="muted resolution">{view.recorded ? 'Solid lines show recorded averages. ' : ''}Dashed lines and end markers show live rates from connected servers.{comparison ? ` Dotted lines show the ${compareLabel}.` : ''}</p>
+        {:else if comparison}<p class="muted resolution">Dotted lines show the same time on the {compareLabel}, from hourly records.</p>{/if}
+        {#key `${mode}-${range}-${timezone}-${theme}-${interval}-${compareHours}`}
           {#await loadChart() then { default: TrafficChart }}
             <TrafficChart data={chartData} liveData={chartLiveData} {timezone} fleetMode={mode === 'Traffic' ? 'traffic' : 'bandwidth'} {daily}
-              bucketSeconds={interval / 1000} coverage={mode === 'Bandwidth' || !daily ? bucketCoverage : undefined} />
+              bucketSeconds={interval / 1000} coverage={mode === 'Bandwidth' || !daily ? bucketCoverage : undefined}
+              compareAt={comparison?.at} {compareLabel} />
           {:catch}
             <p role="alert">Could not load the chart. Reload the page to try again.</p>
           {/await}
@@ -247,4 +287,6 @@
   dd { margin: 3px 0 0; font-size: 17px; font-weight: 600; }
   p { margin: 10px 0 0; }
   .resolution { margin-bottom: 10px; }
+  .change { display: block; margin-top: 2px; color: var(--ink-secondary); font-size: 12px; font-weight: 500; }
+  .change span { color: var(--muted); font-weight: 400; }
 </style>

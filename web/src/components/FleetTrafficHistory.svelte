@@ -3,13 +3,23 @@
   import { PREVIEW_MODE } from '../lib/env';
   import type { PreviewServer } from '../preview/fixtures';
   import FleetTrafficSeries from './FleetTrafficSeries.svelte';
+  import { compareChoices, compareOffsetHours } from '../lib/fleet-compare';
 
   let { servers, updatedAt, timezone, theme, onAuthExpired, onOpenStorage }: { servers: PreviewServer[]; updatedAt: number | null; timezone: string; theme: string; onAuthExpired: () => void; onOpenStorage?: () => void } = $props();
 
   const modes = ['Bandwidth', 'Traffic'] as const;
   let mode = $state<(typeof modes)[number]>('Bandwidth');
-  const ranges = [[1, '1 hour'], [3, '3 hours'], [6, '6 hours'], [12, '12 hours'], [24, '24 hours'], [168, '7 days'], [720, '30 days']] as const;
+  const ranges = [[1, '1 hour'], [3, '3 hours'], [6, '6 hours'], [12, '12 hours'], [24, '24 hours'], [48, '2 days'], [72, '3 days'], [120, '5 days'], [168, '7 days'], [720, '30 days']] as const;
   let range = $state(24);
+  let compareChoice = $state(0);
+  const compareHours = $derived(compareOffsetHours(compareChoice, range));
+  const compareLabel = $derived(compareChoices.find(([choice]) => choice === compareChoice)?.[1] ?? '');
+  const canCompare = $derived(compareChoices.some(([choice]) => compareOffsetHours(choice, range)));
+  // "Previous period" is the same as a fixed choice for 1 and 7 days; show that one instead.
+  const choices = $derived(compareChoices.filter(([choice]) => choice !== -1 || !compareChoices.some(([fixed]) => fixed === range)));
+  $effect(() => {
+    if (compareChoice === -1 && compareChoices.some(([fixed]) => fixed === range)) compareChoice = range;
+  });
   let tagQuery = $state('');
   let selectedTags = $state<string[]>([]);
   let fleetHasTraffic = $state(false);
@@ -72,13 +82,21 @@
             <option value={hours}>Last {label}</option>
           {/each}
         </select>
+        {#if canCompare}
+          <select aria-label="Compare with" class:active={!!compareHours} bind:value={compareChoice}>
+            <option value={0}>No comparison</option>
+            {#each choices as [choice, label]}
+              <option value={choice} disabled={!compareOffsetHours(choice, range)}>Compare: {label}</option>
+            {/each}
+          </select>
+        {/if}
       {/if}
     </div>
   </div>
-  <FleetTrafficSeries {servers} {updatedAt} {timezone} {theme} {onAuthExpired} {onOpenStorage} {mode} {range}
+  <FleetTrafficSeries {servers} {updatedAt} {timezone} {theme} {onAuthExpired} {onOpenStorage} {mode} {range} {compareHours} {compareLabel}
     tag="" visible={!visibleTags.length} onHistory={receiveHistory} />
   {#each visibleTags as [key, label] (key)}
-    <FleetTrafficSeries {servers} {updatedAt} {timezone} {theme} {onAuthExpired} {onOpenStorage} {mode} {range}
+    <FleetTrafficSeries {servers} {updatedAt} {timezone} {theme} {onAuthExpired} {onOpenStorage} {mode} {range} {compareHours} {compareLabel}
       tag={key} {label} />
   {/each}
 </article>
@@ -95,4 +113,5 @@
   .tag-search input { width: 100%; }
   .tag-options input[type="checkbox"] { accent-color: var(--accent); }
   .no-tags { margin: 6px; }
+  select.active { border-color: var(--accent); }
 </style>

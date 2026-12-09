@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveLogLevel, generatePreviewFleetLogs } from '../src/lib/logs.ts';
-import { formatBytes, percentage, resourceLevel, metricValue, currentNetworkRate, sumNetworkRate, nodeVersionOf } from '../src/lib/format.ts';
+import { formatBytes, percentage, resourceLevel, metricValue, currentNetworkRate, sumNetworkRate, nodeVersionOf, maxSampleAge, setHubClockOffset } from '../src/lib/format.ts';
 import { withAlpha } from '../src/lib/chart.ts';
 
 test('stored severities win and INFO text is checked for error and warning markers', () => {
@@ -58,6 +58,22 @@ test('fleet bandwidth sums reporting connected servers and bridges single-sample
   assert.equal(sumNetworkRate([server(10), server(null, 'disconnected')], 'upload'), 10);
   assert.equal(sumNetworkRate([server(null), staleServer], 'download'), null);
   assert.equal(sumNetworkRate([], 'upload'), null);
+});
+
+test('rates stay current for a few sampling intervals and use the hub clock', () => {
+  assert.equal(maxSampleAge([]), 90);
+  assert.equal(maxSampleAge([0, 15, 30, 45]), 90);
+  assert.equal(maxSampleAge([0, 60, 120, 180]), 150);
+  assert.equal(maxSampleAge([0, 1000, 2000, 3000]), 600);
+  assert.equal(maxSampleAge([0, 1000, 2000]), 90);
+  const now = Date.now() / 1000;
+  const slow = { connectionState: 'connected', freshnessState: 'fresh', metricHistory: { ranges: { '15m': { timestamps: [now - 360, now - 300, now - 240, now - 180, now - 120], networkRx: [1, 2, 3, 5, 8], networkTx: [1, 1, 1, 1, 2] } } } };
+  assert.equal(currentNetworkRate(slow, 'download'), 8);
+  const sample = { connectionState: 'connected', freshnessState: 'fresh', metricHistory: { ranges: { '15m': { timestamps: [now - 30], networkRx: [4], networkTx: [4] } } } };
+  // A browser clock five minutes ahead of the hub would otherwise hide the rate.
+  setHubClockOffset(new Date(Date.now() - 300_000).toISOString());
+  assert.equal(currentNetworkRate({ ...sample, metricHistory: { ranges: { '15m': { timestamps: [now - 330], networkRx: [4], networkTx: [4] } } } }, 'download'), 4);
+  setHubClockOffset(new Date().toISOString());
 });
 
 test('chart colours accept hex and rgb forms', () => {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterServers, defaultFilter, reconcileServerFilter } from '../src/lib/serverFilter.ts';
+import { filterServers, defaultFilter, freshFilter, reconcileServerFilter } from '../src/lib/serverFilter.ts';
 import { allAddresses } from '../src/lib/format.ts';
 
 const server = (id, extra) => ({ id, name: id, role: 'node', displayState: 'healthy', connectionState: 'connected', metrics: { cpu: 10, memory: 10, swap: null, disk: 10 }, ...extra });
@@ -40,4 +40,20 @@ test('keeps a tag filter when only the option casing changed', () => {
   const current = reconcileServerFilter(state, ['edge', 'db'], ['DE', 'IR']);
   assert.deepEqual(current, { ...state, tag: 'edge' });
   assert.equal(reconcileServerFilter(current, ['edge', 'db'], ['DE', 'IR']), current);
+});
+
+test('most urgent puts problems first, then the busiest resource', () => {
+  const busy = [
+    server('calm', { metrics: { cpu: 5, memory: 10, swap: null, disk: 20 } }),
+    server('full-disk', { metrics: { cpu: 5, memory: 10, swap: null, disk: 92 } }),
+    server('hot-cpu', { metrics: { cpu: 70, memory: 10, swap: 85, disk: 20 } }),
+    server('no-data', { metrics: { cpu: null, memory: null, swap: null, disk: null } }),
+    server('down', { displayState: 'unreachable', connectionState: 'disconnected' })
+  ];
+  assert.deepEqual(filterServers(busy, defaultFilter).map((s) => s.name), ['down', 'full-disk', 'hot-cpu', 'calm', 'no-data']);
+});
+
+test('a fresh filter can start on another sort', () => {
+  assert.equal(freshFilter().sort, 'urgency');
+  assert.equal(freshFilter('download').sort, 'download');
 });

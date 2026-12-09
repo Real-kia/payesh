@@ -1,11 +1,14 @@
 import type { PreviewServer } from '../preview/fixtures';
-
-const maxSampleAge = 90;
+// Explicit extension so node's unit tests can load this module directly.
+import { maxSampleAge as sampleWindow } from './format.ts';
 
 /** Aggregate the hub's recent per-server rates on their actual sample timestamps. */
 export function recentFleetBandwidth(servers: PreviewServer[], recordedThrough: number, windowStart: number) {
   const histories = servers.filter((server) => server.connectionState === 'connected')
     .map((server) => server.metricHistory?.ranges['15m']);
+  // Each server's samples stay current for its own sampling window; the line bridges up to the slowest.
+  const windows = histories.map((history) => sampleWindow(history?.timestamps ?? []));
+  const maxSampleAge = Math.max(90, ...windows);
   const times = [...new Set(histories.flatMap((history) => history?.timestamps ?? []))].sort((a, b) => a - b);
   const firstNew = times.findIndex((time) => time > recordedThrough && time >= windowStart);
   const timestamps: number[] = [];
@@ -31,7 +34,7 @@ export function recentFleetBandwidth(servers: PreviewServer[], recordedThrough: 
       let position = positions[index];
       while (history && history.timestamps[position + 1] <= timestamp) position++;
       positions[index] = position;
-      const current = history && position >= 0 && timestamp - history.timestamps[position] <= maxSampleAge;
+      const current = history && position >= 0 && timestamp - history.timestamps[position] <= windows[index];
       const rx = current ? history.networkRx?.[position] : null;
       const tx = current ? history.networkTx?.[position] : null;
       download = download !== null && rx != null ? download + rx : null;

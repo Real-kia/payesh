@@ -31,7 +31,7 @@
   import { getSavedTimezone, saveTimezone, formatTimeInTz, formatDateTimeInTz } from './timezone';
   import { PREVIEW_MODE } from './lib/env';
   import { operationKey } from './lib/ops';
-  import { allAddresses, displayAddress, formatBytes, nodeVersionOf, stateLabel, sumNetworkRate } from './lib/format';
+  import { allAddresses, displayAddress, formatBytes, nodeVersionOf, setHubClockOffset, stateLabel, sumNetworkRate } from './lib/format';
   import TagEditor from './components/TagEditor.svelte';
   import ServerToolbar from './components/ServerToolbar.svelte';
   import { clearSavedFilters, filterServers, freshFilter } from './lib/serverFilter';
@@ -1533,6 +1533,7 @@
 
   // One overview request gives every card its numbers and 15-minute series.
   function applyOverview(overview: Overview, onlyIds?: Set<string>): void {
+    setHubClockOffset(overview.generated_at);
     const byId = new Map(overview.items.map((item) => [item.server_id, item]));
     servers = servers.map((server) => {
       if (onlyIds && !onlyIds.has(server.id)) return server;

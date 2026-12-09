@@ -4,12 +4,12 @@
   import { formatNetworkRate } from './network';
   import uPlot from 'uplot';
   import 'uplot/dist/uPlot.min.css';
-  import { chartColors, areaFill, hoverValues } from './lib/chart';
+  import { chartColors, areaFill, hoverValues, withAlpha } from './lib/chart';
   import { chartTimeLabels } from './lib/chart-time';
 
   type NetworkData = { timestamps: number[]; networkRx?: (number | null)[]; networkTx?: (number | null)[] };
 
-  let { data, liveData, timezone = 'UTC', fleetMode, daily = true, bucketSeconds = 3600, coverage }: {
+  let { data, liveData, timezone = 'UTC', fleetMode, daily = true, bucketSeconds = 3600, coverage, compareAt, compareLabel = 'earlier' }: {
     data: NetworkData;
     liveData?: Required<NetworkData>;
     timezone?: string;
@@ -17,12 +17,23 @@
     bucketSeconds?: number;
     fleetMode?: 'bandwidth' | 'traffic';
     coverage?: (timestamp: number) => string | undefined;
+    /** Download and upload of the earlier window lined up with each chart time. */
+    compareAt?: (timestamp: number) => [number | null, number | null];
+    compareLabel?: string;
   } = $props();
   let host: HTMLDivElement;
   let coverageText = $state<HTMLDivElement>();
   let plot: uPlot | undefined;
 
   const chartData = $derived.by((): uPlot.AlignedData => {
+    const aligned = alignedData();
+    if (!compareAt) return aligned;
+    // Sampled on the chart's own times so hovering any point shows both windows.
+    const earlier = Array.from(aligned[0] as ArrayLike<number>, (timestamp) => compareAt(timestamp));
+    return [aligned[0], ...aligned.slice(1), earlier.map(([rx]) => rx), earlier.map(([, tx]) => tx)] as uPlot.AlignedData;
+  });
+
+  function alignedData(): uPlot.AlignedData {
     const { timestamps } = data;
     const blanks = timestamps.map(() => null);
     const rx = data.networkRx ?? blanks;
@@ -35,7 +46,7 @@
       [timestamps, rx, tx],
       [liveData.timestamps, liveData.networkRx, liveData.networkTx]
     ]);
-  });
+  }
 
   $effect(() => {
     const updated = chartData;
@@ -68,6 +79,15 @@
         show: true, size: 8, width: 2, stroke, fill: surface,
         filter: (chart, index) => chart.data[index].at(-1) == null ? [] : [chart.data[0].length - 1]
       },
+      value
+    });
+    const compareSeries = (label: string, stroke: string): uPlot.Series => ({
+      label: `${label} · ${compareLabel}`,
+      stroke: withAlpha(stroke, 0.75),
+      width: 1.5,
+      dash: [1, 3],
+      cap: 'round',
+      points: dailyBuckets ? { show: true, size: 5, width: 1.5, stroke, fill: surface } : { show: false },
       value
     });
     plot = new uPlot({
@@ -134,7 +154,8 @@
           ...(showBytes ? { paths: bars(1), fill: secondary, points: { show: false } } : bandwidthPoints),
           value
         },
-        ...(fleetMode === 'bandwidth' ? [liveSeries('Live download', accent), liveSeries('Live upload', secondary)] : [])
+        ...(fleetMode === 'bandwidth' ? [liveSeries('Live download', accent), liveSeries('Live upload', secondary)] : []),
+        ...(compareAt ? [compareSeries('Download', accent), compareSeries('Upload', secondary)] : [])
       ]
     }, chartData, host);
     const resize = new ResizeObserver(([entry]) => plot?.setSize({ width: Math.max(240, entry.contentRect.width), height: 240 }));

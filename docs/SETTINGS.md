@@ -98,6 +98,12 @@ existing records; new records start at the next boundary. The setting is
 available through `GET`/`PUT /api/v1/settings/fleet-traffic` as `fine_seconds`
 (`15`, `20`, `30`, `60` or `300`).
 
+The **Fleet traffic** page can compare a range with the day before, two days
+before, the week before or the previous period. The earlier window comes from
+the hourly totals, so it must fit inside their 30 days. It is drawn as dotted
+lines, and each total shows its change when both windows are at least 90%
+recorded.
+
 ## Server country flags
 
 The hub shows a country flag before each server name. It finds the country by

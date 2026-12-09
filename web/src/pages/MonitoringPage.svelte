@@ -15,7 +15,8 @@
     onRefresh?: () => void;
   } = $props();
 
-  let filter = $state(freshFilter());
+  // Monitoring opens on the busiest links; the inventory keeps problems first.
+  let filter = $state(freshFilter('download'));
   const visible = $derived(filterServers(servers, filter));
   const PAGE_SIZE = 24;
   let page = $state(0);

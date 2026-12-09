@@ -37,7 +37,7 @@
       {#each countries as country (country)}<option value={country}>{countryFlag(country)} {country}</option>{/each}
     </select>
   {/if}
-  <select aria-label="Sort" bind:value={state.sort}>
+  <select aria-label="Sort" title={state.sort === 'urgency' ? 'Most urgent: problems first, then the highest CPU, memory, disk or swap use' : undefined} bind:value={state.sort}>
     <option value="urgency">Most urgent</option>
     <option value="name">Name</option>
     {#if !inventory}
