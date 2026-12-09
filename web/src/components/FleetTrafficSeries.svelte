@@ -149,6 +149,27 @@
       }
       if (entry && rx !== null && tx !== null && entry.download_servers === entry.server_count && entry.upload_servers === entry.server_count) complete++;
     }
+    // Hourly bandwidth stops at the last whole hour. Average the detailed records
+    // since then into one point so the line reaches the live rates.
+    if (mode === 'Bandwidth' && !fiveMinute && timestamps.length) {
+      let rxBytes = 0, txBytes = 0, rxSeconds = 0, txSeconds = 0, last = end, records = 0;
+      for (const entry of history?.five_minutes ?? []) {
+        const start = Date.parse(entry.start);
+        if (!(start >= end)) continue;
+        const seconds = entry.seconds ?? 300;
+        if (entry.download_bytes !== null) { rxBytes += Number(entry.download_bytes); rxSeconds += seconds; }
+        if (entry.upload_bytes !== null) { txBytes += Number(entry.upload_bytes); txSeconds += seconds; }
+        if (entry.download_bytes !== null || entry.upload_bytes !== null) { last = Math.max(last, start + seconds * 1000); records++; }
+      }
+      if (records) {
+        const timestamp = last / 1000;
+        timestamps.push(timestamp);
+        networkRx.push(rxSeconds ? rxBytes / rxSeconds : null);
+        networkTx.push(txSeconds ? txBytes / txSeconds : null);
+        coverage.set(timestamp, `Current hour so far · average of ${records} detailed records`);
+        savedLength = timestamps.length;
+      }
+    }
     for (const [date, totals] of days) {
       timestamps.push(date);
       networkRx.push(totals.download === null ? null : Number(totals.download));

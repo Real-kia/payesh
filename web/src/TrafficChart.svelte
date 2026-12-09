@@ -125,7 +125,7 @@
           grid: { stroke: line, width: 1 },
           ticks: { show: false },
           font: '11px system-ui, -apple-system, Segoe UI, sans-serif',
-          values: (_u, values) => values.map((v) => showBytes ? formatBytes(v) : formatNetworkRate(v))
+          values: (_u, values) => values.map((v) => v === 0 ? '0' : showBytes ? formatBytes(v) : formatNetworkRate(v))
         }
       ],
       cursor: {

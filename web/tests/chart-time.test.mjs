@@ -17,3 +17,8 @@ test('daily buckets stay date-only and empty data stays empty', () => {
   assert.deepEqual(chartTimeLabels(timestamps('2026-11-29T00:00Z', '2026-11-30T00:00Z'), 'UTC', true), ['Nov 29', 'Nov 30']);
   assert.deepEqual(chartTimeLabels([], 'UTC'), []);
 });
+
+test('date-only labels fall back to times when ticks are under a day apart', () => {
+  assert.deepEqual(chartTimeLabels(timestamps('2026-11-29T16:00Z', '2026-11-29T20:00Z', '2026-11-30T00:00Z'), 'UTC', true),
+    ['16:00\nNov 29', '20:00', '00:00\nNov 30']);
+});
