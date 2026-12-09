@@ -110,6 +110,14 @@ enable the module after installation. The node needs nftables.
 `GET /api/v1/servers` includes a `modules` map keyed by installed module ID.
 Each entry contains its version, state, and revision.
 
+A module release runs only on cores within its `min_core`/`max_core`. With
+`version: latest`, the hub installs the newest release the server's core can
+run. When none fits, the install fails with `core_too_old` or
+`core_too_new` and fields that name the compatible release. Add
+`upgrade_core_if_needed: true` to update the node's core first. See
+[Core and module compatibility](MODULE_COMPATIBILITY.md) for the rules and
+error fields.
+
 `GET /api/v1/servers/{id}/ip-traffic?window=15m&sort=rate` ranks addresses by
 the average of their available continuous samples. Supported windows are
 `5m`, `15m`, and `1h`. You can also use an RFC3339 `since` value within

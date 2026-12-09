@@ -201,6 +201,10 @@ func NewAPIWithOptions(store *monitoring.Store, setupSecret string, options Opti
 		updateService.Sessions = sessions
 		updateService.SharedUpdateScope = options.SharedUpdateScope
 		updateHandler = sessions.Middleware(updateService.Handler())
+		if options.ModuleService != nil {
+			options.ModuleService.AuthorizeCoreUpdate = updateService.authorizeModuleCoreUpdate
+			options.ModuleService.CoreUpdater = updateService.updateCoreAndWait
+		}
 	}
 	var installHandler http.Handler
 	var installDownloads http.Handler

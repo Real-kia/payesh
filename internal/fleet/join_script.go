@@ -303,7 +303,7 @@ func (s *InstallService) joinManifest(ctx context.Context, script *joinScript, a
 		if s.Downloads == nil || s.VerifyArtifact == nil {
 			return "", errors.New("this hub has no installation files to serve")
 		}
-		paths, err := install.SelectLinuxArtifacts(s.InstallerPath, s.Artifacts, s.MatrixDir, arch, "node", s.VerifyArtifact)
+		paths, _, err := s.selectArtifacts(ctx, arch, "node")
 		if err != nil {
 			return "", err
 		}

@@ -6,6 +6,7 @@ package modules
 // against the pinned trust registry before anything is written to disk.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/Real-kia/payesh/internal/contracts"
 	"github.com/Real-kia/payesh/internal/monitoring"
@@ -30,6 +32,86 @@ type Service struct {
 	Manager *Manager
 	Sources SourceLoader
 	Catalog *GitHubCatalog
+	// Resolver picks the newest module release a server's core can run. It
+	// is created on first use when not set.
+	Resolver *ReleaseResolver
+	// CoreUpdater and AuthorizeCoreUpdate enable upgrade_core_if_needed.
+	CoreUpdater         CoreUpdater
+	AuthorizeCoreUpdate func(*http.Request) bool
+	resolverOnce        sync.Once
+}
+
+func (s *Service) resolver() *ReleaseResolver {
+	s.resolverOnce.Do(func() {
+		if s.Resolver == nil {
+			s.Resolver = &ReleaseResolver{Sources: s.Sources}
+		}
+	})
+	return s.Resolver
+}
+
+// coreVersion is the core version module compatibility is checked against:
+// the running binary for the local server, the reported version for a node.
+func (s *Service) coreVersion(server contracts.Server) string {
+	if server.ID == s.Manager.LocalServerID && s.Manager.CoreVersion != "" {
+		return s.Manager.CoreVersion
+	}
+	return server.Version
+}
+
+// loadPackage loads a module package for server. An unpinned GitHub source
+// ("latest" or no version) resolves to the newest release whose min_core and
+// max_core admit the server's core, instead of the newest release overall.
+func (s *Service) loadPackage(ctx context.Context, source PackageSource, server contracts.Server, moduleID string) (contracts.ModuleManifest, string, []byte, error) {
+	core := s.coreVersion(server)
+	if source.Kind == "github" && (source.Version == "" || source.Version == "latest") {
+		entry, known := Lookup(moduleID)
+		if !known {
+			return contracts.ModuleManifest{}, "", nil, errors.New("modules: unknown module")
+		}
+		subject := server
+		subject.Version = core
+		resolved, _, err := s.resolver().Resolve(ctx, source.Location, moduleID, server.Architecture, func(manifest contracts.ModuleManifest) error {
+			return validateManifestPolicy(manifest, entry, subject, s.Manager.now())
+		})
+		if err != nil {
+			return contracts.ModuleManifest{}, "", nil, err
+		}
+		source = resolved
+	}
+	manifest, signature, archive, err := s.Sources.Load(ctx, source, moduleID, server.Architecture)
+	if err != nil {
+		return manifest, signature, archive, err
+	}
+	if err := s.checkCore(ctx, manifest, server, source); err != nil {
+		return manifest, signature, archive, err
+	}
+	return manifest, signature, archive, nil
+}
+
+// checkCore rejects a package the server's core cannot run before anything
+// is dispatched or recorded, naming the newest compatible GitHub release when
+// one can be found.
+func (s *Service) checkCore(ctx context.Context, manifest contracts.ModuleManifest, server contracts.Server, source PackageSource) error {
+	core := s.coreVersion(server)
+	err := CheckCoreRange(manifest, core)
+	var incompatible *CoreCompatibilityError
+	if !errors.As(err, &incompatible) {
+		return err
+	}
+	if source.Kind == "github" {
+		incompatible.ModuleRelease = source.Version
+		if entry, known := Lookup(manifest.ModuleID); known {
+			subject := server
+			subject.Version = core
+			if _, candidate, resolveErr := s.resolver().Resolve(ctx, source.Location, manifest.ModuleID, server.Architecture, func(candidate contracts.ModuleManifest) error {
+				return validateManifestPolicy(candidate, entry, subject, s.Manager.now())
+			}); resolveErr == nil {
+				incompatible.LatestCompatibleModule, incompatible.LatestCompatibleRelease = candidate.Manifest.ModuleVersion, candidate.Release
+			}
+		}
+	}
+	return incompatible
 }
 
 func NewService(manager *Manager) *Service {
@@ -46,7 +128,13 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		if s.Catalog != nil {
-			writeModulesJSON(w, http.StatusOK, s.Catalog.Fetch(r.Context(), r.URL.Query().Get("refresh") == "true"))
+			result := s.Catalog.Fetch(r.Context(), r.URL.Query().Get("refresh") == "true")
+			if !result.Stale {
+				// A stale catalog means GitHub is unreachable; do not wait on
+				// the release index too.
+				s.annotateCompatibility(r, result.Items)
+			}
+			writeModulesJSON(w, http.StatusOK, result)
 		} else {
 			writeModulesJSON(w, http.StatusOK, CatalogResult{Items: Catalog, Source: "bundled"})
 		}
@@ -99,6 +187,10 @@ type lifecycleRequest struct {
 	ManifestSignatureB64 string                    `json:"manifest_signature_b64,omitempty"`
 	ArchiveBase64        string                    `json:"archive_base64,omitempty"`
 	Source               *PackageSource            `json:"source,omitempty"`
+	// UpgradeCoreIfNeeded runs the signed core update on the server first
+	// when the chosen module release needs a newer core. omitempty keeps the
+	// request hash of every request without it unchanged.
+	UpgradeCoreIfNeeded bool `json:"upgrade_core_if_needed,omitempty"`
 }
 
 var moduleActions = map[string]bool{"install": true, "update": true, "enable": true, "disable": true, "remove": true}
@@ -134,9 +226,15 @@ func (s *Service) lifecycle(w http.ResponseWriter, r *http.Request, serverID con
 		return
 	}
 
+	if request.UpgradeCoreIfNeeded && s.startCoreFirst(w, r, serverID, moduleID, action, request) {
+		return
+	}
 	installation, err := s.runAction(r, serverID, moduleID, action, request)
 	if err != nil {
+		var incompatible *CoreCompatibilityError
 		switch {
+		case errors.As(err, &incompatible):
+			writeModulesJSON(w, http.StatusConflict, contracts.Error{Code: incompatible.Code, Message: incompatible.Error(), Fields: incompatible.Fields()})
 		case errors.Is(err, monitoring.ErrModuleRevisionConflict):
 			writeModulesError(w, http.StatusConflict, "module_revision_conflict", "module state changed; reload before retrying", false)
 		case errors.Is(err, ErrModuleExecutorUnavailable):
@@ -181,7 +279,7 @@ func (s *Service) runAction(r *http.Request, serverID contracts.ServerID, module
 			if !found {
 				return contracts.ModuleInstallation{}, errors.New("server not found")
 			}
-			manifest, signature, archive, err := s.Sources.Load(r.Context(), *request.Source, moduleID, server.Architecture)
+			manifest, signature, archive, err := s.loadPackage(r.Context(), *request.Source, server, moduleID)
 			if err != nil {
 				return contracts.ModuleInstallation{}, err
 			}
@@ -193,6 +291,11 @@ func (s *Service) runAction(r *http.Request, serverID contracts.ServerID, module
 		archive, err := base64.StdEncoding.DecodeString(request.ArchiveBase64)
 		if err != nil {
 			return contracts.ModuleInstallation{}, errors.New("archive_base64 is not valid base64")
+		}
+		if server, found, err := s.Store.GetServer(r.Context(), serverID); err == nil && found {
+			if err := s.checkCore(r.Context(), *request.Manifest, server, PackageSource{}); err != nil {
+				return contracts.ModuleInstallation{}, err
+			}
 		}
 		return s.Manager.Install(r.Context(), InstallRequest{
 			ServerID: serverID, ModuleID: moduleID, Manifest: *request.Manifest,

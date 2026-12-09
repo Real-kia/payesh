@@ -272,6 +272,23 @@ func (s *Store) TransitionJob(ctx context.Context, id string, expectedRevision u
 	return s.transitionJob(ctx, id, expectedRevision, state, progress, jobError, nil, now)
 }
 
+// TransitionJobWithResult is TransitionJob that also records the job result.
+func (s *Store) TransitionJobWithResult(ctx context.Context, id string, expectedRevision uint64, state contracts.JobState, progress uint8, jobError *contracts.Error, jobResult *contracts.ActionResponse, now time.Time) (contracts.Job, error) {
+	resultJSON, err := marshalActionResult(jobResult)
+	if err != nil {
+		return contracts.Job{}, err
+	}
+	job, err := s.transitionJob(ctx, id, expectedRevision, state, progress, jobError, nil, now)
+	if err != nil {
+		return job, err
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE jobs SET result_json=? WHERE id=? AND revision=?`, resultJSON, id, strconv.FormatUint(job.Revision, 10)); err != nil {
+		return job, err
+	}
+	job.Result = jobResult
+	return job, nil
+}
+
 func (s *Store) TransitionRolloutJob(ctx context.Context, job contracts.Job, state contracts.JobState, progress uint8, reason *contracts.Error, now time.Time) (contracts.Job, error) {
 	if job.Kind != "update" || job.Action == nil || !job.ExpiresAt.After(now) ||
 		!(job.State == contracts.JobRunning && state == contracts.JobPaused || job.State == contracts.JobPaused && state == contracts.JobRunning) {

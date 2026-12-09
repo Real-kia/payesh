@@ -544,6 +544,16 @@ if [ -d "$MATRIX" ]; then
   chmod 0755 "$matrix_target.tmp"
   mv -f "$matrix_target.tmp" "$matrix_target"
  done
+ # The hub hands these files to new nodes only while this stamp matches its
+ # own release; otherwise it fetches that release's signed files itself.
+ case "$VERSION" in
+ [0-9]*.[0-9]*.[0-9]*)
+  printf '%s\n' "$VERSION" >/usr/share/payesh/matrix/VERSION.tmp
+  chmod 0644 /usr/share/payesh/matrix/VERSION.tmp
+  mv -f /usr/share/payesh/matrix/VERSION.tmp /usr/share/payesh/matrix/VERSION
+  ;;
+ *) rm -f /usr/share/payesh/matrix/VERSION ;;
+ esac
 fi
 "$INSTALLER" --install --start --artifact-dir "$ARTIFACTS" "$@" >"$WORK/result.json"
 say "Payesh $VERSION $DONE."

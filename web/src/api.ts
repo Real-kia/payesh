@@ -21,6 +21,8 @@ export class ApiError extends Error {
   readonly correlationId?: string;
   readonly authExpired: boolean;
   readonly retryAfterSeconds?: number;
+  /** Machine-readable details, e.g. node_core and required_core for core_too_old. */
+  readonly fields?: Record<string, string>;
 
   constructor(status: number, body: ApiErrorBody | undefined, fallback = 'Request failed', retryAfterSeconds?: number) {
     super(body?.message || fallback);
@@ -31,6 +33,7 @@ export class ApiError extends Error {
     this.correlationId = body?.correlation_id;
     this.authExpired = status === 401;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.fields = body?.fields;
   }
 }
 
@@ -45,6 +48,9 @@ export type Server = {
   platform: string;
   capabilities: string[];
   version?: string;
+  /** The hub's own core release; core_behind_hub is true when version is older. */
+  hub_version?: string;
+  core_behind_hub?: boolean;
   agent_version?: string;
   last_heartbeat?: string | null;
   connection_state: 'connected' | 'disconnected' | 'never-connected' | 'revoked';
@@ -60,7 +66,7 @@ export type Server = {
   addresses?: string[];
 };
 
-export type ServerPage = { items: Server[]; next_cursor?: string };
+export type ServerPage = { hub_version?: string; items: Server[]; next_cursor?: string };
 export type NodeTransportStatus = { port: string; url?: string; ca_sha256?: string; previous_ports: string[]; legacy_dashboard: boolean; pending: number; total: number; migrated: number; next_cursor?: string; nodes: { id: string; name: string; state: 'migrated' | 'pending' | 'update-required' | 'failed'; error?: string }[] };
 export type HTTPSStatus = { domain?: string; state: 'disabled' | 'pending' | 'active' | 'failed'; method?: 'http-01' | 'dns-cloudflare'; expires_at?: string; error?: string; https_port?: string };
 export type HTTPSSettingsRequest = { domain: string; email?: string; cloudflare_api_token?: string };
@@ -74,7 +80,9 @@ export type ApiToken = { id: string; name: string; username: string; permission:
 export type CreatedApiToken = ApiToken & { token: string };
 export type ApiTokenUpdate = { name?: string; permission?: 'read' | 'edit'; expires_in_days?: number; permissions?: TokenPermissions; server_ids?: string[]; actions?: string[] };
 export type ApiTokenActivity = { at: string; method: string; path: string; status: number; ip: string };
-export type Module = { repository?: string; release?: string; install_supported?: boolean; id: string; name: string; description?: string; latest_version: string; dependencies?: string[]; required_privileges?: string[]; resource_estimate_source: string };
+export type Module = { repository?: string; release?: string; install_supported?: boolean; id: string; name: string; description?: string; latest_version: string; dependencies?: string[]; required_privileges?: string[]; resource_estimate_source: string; core_compatibility?: ModuleCoreCompatibility };
+export type ModuleIncompatibleServer = { server_id: string; server_name: string; core_version: string; code: 'core_too_old' | 'core_too_new'; required_core: string; latest_compatible_module: string; latest_compatible_release?: string };
+export type ModuleCoreCompatibility = { latest_release: string; required_core: string; max_core?: string; incompatible_servers: ModuleIncompatibleServer[] };
 export type ModulePage = { items: Module[]; next_cursor?: string; source?: string; stale?: boolean; warning?: string };
 export type ModuleInstallation = { server_id: string; module_id: string; version?: string; state: 'unavailable' | 'available' | 'downloading' | 'verifying' | 'installing' | 'installed-disabled' | 'enabled' | 'updating' | 'removing' | 'failed'; revision: string; updated_at: string; error?: ApiErrorBody };
 export type ModuleInstallationPage = { items: ModuleInstallation[]; next_cursor?: string };
@@ -198,6 +206,8 @@ export type Job = {
   cancel_requested?: boolean;
   progress: number;
   error?: ApiErrorBody;
+  /** Set on finished jobs: installed_version is the core release installed, module the module result. */
+  result?: { accepted: boolean; installed_version?: string; module?: ModuleInstallation };
 };
 export type SetupRequest = { setup_secret: string; username: string; password: string };
 export type EnrollmentRequest = { token: string; idempotency_key: string };
@@ -517,8 +527,9 @@ export class ApiClient {
     return this.request<ModuleInstallation>(`/servers/${encodeURIComponent(serverId)}/modules/${encodeURIComponent(moduleId)}/install`, { method: 'POST', headers: this.mutationHeaders(), body: JSON.stringify(body), signal: options.signal });
   }
 
-  installModuleSource(serverId: string, moduleId: string, source: PackageSource, expectedRevision: string, idempotencyKey: string): Promise<ModuleInstallation> {
-    return this.request<ModuleInstallation>(`/servers/${encodeURIComponent(serverId)}/modules/${encodeURIComponent(moduleId)}/install`, { method: 'POST', headers: this.mutationHeaders(), body: JSON.stringify({ source, expected_revision: expectedRevision, idempotency_key: idempotencyKey }) });
+  /** With upgradeCore, a node whose core is too old answers with a module-core-install Job to poll. */
+  installModuleSource(serverId: string, moduleId: string, source: PackageSource, expectedRevision: string, idempotencyKey: string, upgradeCore = false): Promise<ModuleInstallation | Job> {
+    return this.request<ModuleInstallation | Job>(`/servers/${encodeURIComponent(serverId)}/modules/${encodeURIComponent(moduleId)}/install`, { method: 'POST', headers: this.mutationHeaders(), body: JSON.stringify({ source, expected_revision: expectedRevision, idempotency_key: idempotencyKey, ...(upgradeCore ? { upgrade_core_if_needed: true } : {}) }) });
   }
 
   moduleAction(serverId: string, moduleId: string, action: 'enable' | 'disable' | 'remove', expectedRevision: string, idempotencyKey: string, options: QueryOptions = {}): Promise<ModuleInstallation> {

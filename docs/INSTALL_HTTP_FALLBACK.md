@@ -14,6 +14,13 @@ Hub and standalone updates cache the core Linux AMD64 and ARM64 binaries in
 headers are checked before serving its bundle. An unavailable architecture is
 reported before execution rather than substituting the hub's own binary.
 
+New servers get the hub's own release. The installer stamps the matrix with
+the release it installed (`/usr/share/payesh/matrix/VERSION`). When the stamp
+is missing or differs from the hub's release, the hub downloads that release's
+signed node files into `release-cache/` next to its database. If it cannot,
+installation stops with an error rather than handing out older files. See
+[Core and module compatibility](MODULE_COMPATIBILITY.md).
+
 Remote staging probes `/var/tmp`, `/tmp`, and the SSH user's home directory for
 an executable location. This avoids running an installer from a `noexec` mount.
 

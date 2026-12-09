@@ -123,7 +123,11 @@ func (s *InstallService) prepareRelay(ctx context.Context, job contracts.Job, re
 	opts.DownloadArtifacts = nil
 	if opts.SelectArtifacts == nil {
 		opts.SelectArtifacts = func(arch, role string) (map[string]string, error) {
-			return install.SelectLinuxArtifacts(s.InstallerPath, s.Artifacts, s.MatrixDir, arch, role, s.VerifyArtifact)
+			paths, version, err := s.selectArtifacts(ctx, arch, role)
+			if err == nil && opts.SelectedRelease != nil {
+				*opts.SelectedRelease = version
+			}
+			return paths, err
 		}
 	}
 	return finish, nil

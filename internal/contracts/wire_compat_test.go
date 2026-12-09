@@ -53,6 +53,7 @@ var wireAdditions = map[string]string{
 	"ActionResponse.module.state":                moduleLifecycleWireGate,
 	"ActionResponse.module.updated_at":           moduleLifecycleWireGate,
 	"ActionResponse.module.version":              moduleLifecycleWireGate,
+	"ActionResponse.installed_version":           "hub-local: set only on the hub's own installation job results, never sent to or from a node",
 }
 
 func wireKeys(t reflect.Type, prefix string, out map[string]bool, seen map[reflect.Type]bool) {

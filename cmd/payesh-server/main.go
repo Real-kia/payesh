@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -365,6 +367,18 @@ func main() {
 		}
 		installService.DownloadBaseURL = strings.TrimRight(strings.TrimSpace(os.Getenv("PAYESH_PUBLIC_URL")), "/")
 		installService.ReleaseVersion = version.Value
+		// New servers get the hub's own core release. The root-installed
+		// matrix is used while its stamp matches; otherwise the release's
+		// signed files are fetched into the hub's own cache.
+		installService.NodeArtifacts = &installpkg.NodeArtifactResolver{
+			Release:   version.Value,
+			MatrixDir: installService.MatrixDir,
+			CacheDir:  filepath.Join(filepath.Dir(*dbPath), "release-cache"),
+			Token:     os.Getenv("GITHUB_TOKEN"),
+		}
+		if key, keyErr := base64.RawURLEncoding.DecodeString(modules.ReleaseSigningPublicKey); keyErr == nil && len(key) == ed25519.PublicKeySize && modules.ReleaseSigningKeyID != "" {
+			installService.NodeArtifacts.KeyID, installService.NodeArtifacts.PublicKey = modules.ReleaseSigningKeyID, key
+		}
 		installService.Authority = enrollmentAuthority
 		installService.TransportURL = strings.TrimSpace(*transportURL)
 		if nodeConfig.CertFile != "" {
@@ -442,6 +456,9 @@ func main() {
 		moduleService := modules.NewService(moduleManager)
 		moduleService.Sources.GitHubToken = os.Getenv("GITHUB_TOKEN")
 		moduleService.Catalog = &modules.GitHubCatalog{Sources: moduleService.Sources}
+		if err := moduleService.RecoverCoreFirstJobs(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, "recover module jobs:", err)
+		}
 		portTrafficService := porttraffic.NewService(&porttraffic.Manager{Store: store})
 		ipTrafficService := iptraffic.NewService(store)
 		var cpuControlService interface{ Handler() http.Handler } = unavailableCPUService{}

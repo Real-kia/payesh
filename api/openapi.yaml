@@ -648,10 +648,28 @@ paths:
     post:
       operationId: installModule
       summary: Verify a signed manifest/archive and stage a module to installed-disabled
+      description: |
+        Before anything is installed, the module release's min_core/max_core is compared with the
+        server's core (`version`). With a GitHub source whose version is `latest` or empty, the hub
+        picks the newest published release the server can run, not simply the newest release.
+        When no release fits, or a pinned release does not fit, the response is 409 with code
+        `core_too_old` or `core_too_new` and the fields `node_core`, `required_core`,
+        `latest_compatible_module` (empty when none fits) and, when known, `latest_compatible_release`,
+        `max_core`, `module_release`. Nothing is recorded on the server in that case.
+
+        With `upgrade_core_if_needed: true` on a node whose core is too old, the hub instead returns
+        202 with a `module-core-install` job. The job runs the normal signed core update to the hub's
+        own release, waits for the node to report that core, then installs the newest compatible
+        module release. Poll `GET /jobs/{jobId}`; on success `result.module` is the installation and
+        `result.installed_version` the node's new core. A failed core update ends the job with
+        `core_update_failed`. The flag requires the same permission as a fleet core rollout
+        (owner with fleet-wide access; API tokens need `updates: write`), otherwise 403
+        `core_update_forbidden`. When the node already runs a compatible core the flag has no effect
+        and the request completes synchronously with 200. See docs/MODULE_COMPATIBILITY.md.
       security: [{ SessionCookie: [], CSRFToken: [] }, { BearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CSRFHeader' }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleInstallRequest' } } } }
-      responses: { '200': { description: Resulting module installation state, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleInstallation' } } } }, '400': { $ref: '#/components/responses/BadRequest' }, '401': { $ref: '#/components/responses/Unauthorized' }, '409': { $ref: '#/components/responses/Conflict' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      responses: { '200': { description: Resulting module installation state, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleInstallation' } } } }, '202': { description: 'upgrade_core_if_needed started a core update followed by the module install; poll the job', content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '400': { $ref: '#/components/responses/BadRequest' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '409': { description: 'Revision or idempotency conflict, or core_too_old / core_too_new with compatibility fields', content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /servers/{serverId}/modules/{moduleId}/enable:
     parameters: [{ $ref: '#/components/parameters/ServerID' }, { $ref: '#/components/parameters/ModuleID' }]
     post:
@@ -1464,7 +1482,9 @@ components:
         architecture: { type: string }
         platform: { type: string }
         capabilities: { type: array, maxItems: 64, items: { type: string, maxLength: 64 } }
-        version: { type: string, description: Release installed on the server. }
+        version: { type: string, description: 'Core release installed on the server. Module min_core/max_core are compared with this value.' }
+        hub_version: { type: string, description: "The hub's own core release. Omitted on development hubs." }
+        core_behind_hub: { type: boolean, description: "True when the server's core (version) is older than the hub's. Such a server may be unable to install the newest module releases until it is updated." }
         agent_version: { type: string, description: Reported agent version. Older nodes fall back to their installed release. }
         last_heartbeat: { type: string, format: date-time, nullable: true }
         connection_state: { type: string, enum: [connected, disconnected, never-connected, revoked] }
@@ -1503,7 +1523,7 @@ components:
     ServerPage:
       type: object
       required: [items]
-      properties: { items: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/Server' } }, next_cursor: { type: string, maxLength: 256 } }
+      properties: { hub_version: { type: string, description: "The hub's own core release, for comparing with each server's version." }, items: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/Server' } }, next_cursor: { type: string, maxLength: 256 } }
     AuditEvent:
       type: object
       required: [id, occurred_at, actor_type, action, target_type, result, revision, redacted]
@@ -1593,6 +1613,8 @@ components:
         revision: { $ref: '#/components/schemas/DecimalUint64' }
         error: { $ref: '#/components/schemas/APIError' }
         core_update: { $ref: '#/components/schemas/CoreUpdateResult' }
+        module: { $ref: '#/components/schemas/ModuleInstallation' }
+        installed_version: { type: string, description: 'Core release an installation job put on the server: the files a new server received (ssh-install jobs), or the core a module-core-install job updated the node to. Empty when unknown, e.g. on a development hub.' }
     CoreUpdateResult:
       type: object
       required: [job_id, release, state]
@@ -1820,7 +1842,29 @@ components:
       description: A curated catalog entry (internal/modules.Catalog), not yet installed on any particular server.
       type: object
       required: [id, name, latest_version, resource_estimate_source]
-      properties: { repository: { type: string }, release: { type: string }, install_supported: { type: boolean }, id: { type: string, maxLength: 128 }, name: { type: string, maxLength: 128 }, description: { type: string, maxLength: 1024 }, latest_version: { type: string, maxLength: 64 }, dependencies: { type: array, maxItems: 32, items: { type: string, maxLength: 128 } }, required_privileges: { type: array, maxItems: 32, items: { type: string, maxLength: 128 } }, estimated_compressed_bytes: { $ref: '#/components/schemas/DecimalUint64' }, estimated_unpacked_bytes: { $ref: '#/components/schemas/DecimalUint64' }, resource_estimate_source: { type: string, enum: [unmeasured, release-benchmark] } }
+      properties: { repository: { type: string }, release: { type: string }, install_supported: { type: boolean }, id: { type: string, maxLength: 128 }, name: { type: string, maxLength: 128 }, description: { type: string, maxLength: 1024 }, latest_version: { type: string, maxLength: 64 }, dependencies: { type: array, maxItems: 32, items: { type: string, maxLength: 128 } }, required_privileges: { type: array, maxItems: 32, items: { type: string, maxLength: 128 } }, estimated_compressed_bytes: { $ref: '#/components/schemas/DecimalUint64' }, estimated_unpacked_bytes: { $ref: '#/components/schemas/DecimalUint64' }, resource_estimate_source: { type: string, enum: [unmeasured, release-benchmark] }, core_compatibility: { $ref: '#/components/schemas/ModuleCoreCompatibility' } }
+    ModuleCoreCompatibility:
+      description: The newest published release of a module and the servers, within the caller's scope, whose core cannot run it. Absent when the release index could not be read.
+      type: object
+      required: [latest_release, required_core, incompatible_servers]
+      properties:
+        latest_release: { type: string, description: 'Release tag, e.g. v0.9.29.' }
+        required_core: { type: string, description: min_core of that release. }
+        max_core: { type: string }
+        incompatible_servers:
+          type: array
+          maxItems: 1000
+          items:
+            type: object
+            required: [server_id, server_name, core_version, code, required_core, latest_compatible_module]
+            properties:
+              server_id: { type: string }
+              server_name: { type: string }
+              core_version: { type: string }
+              code: { type: string, enum: [core_too_old, core_too_new] }
+              required_core: { type: string }
+              latest_compatible_module: { type: string, description: Newest module version this server can run; empty when none. }
+              latest_compatible_release: { type: string, description: Release tag carrying that module version. }
     ModulePage:
       type: object
       required: [items]
@@ -1845,7 +1889,7 @@ components:
       properties:
         kind: { type: string, enum: [github, local, url] }
         location: { type: string, maxLength: 4096, description: 'GitHub owner/repository, absolute archive path on this Payesh server, or archive HTTP(S) URL.' }
-        version: { type: string, maxLength: 128, description: 'GitHub release tag or latest.' }
+        version: { type: string, maxLength: 128, description: 'GitHub release tag, or latest (the default) for the newest release whose min_core/max_core admits the server core.' }
         manifest_location: { type: string, maxLength: 4096 }
         signature_location: { type: string, maxLength: 4096 }
     ModuleInstallRequest:
@@ -1856,7 +1900,7 @@ components:
           not: { anyOf: [{ required: [manifest] }, { required: [manifest_signature_b64] }, { required: [archive_base64] }] }
         - required: [manifest, manifest_signature_b64, archive_base64]
           not: { required: [source] }
-      properties: { source: { $ref: '#/components/schemas/PackageSource' }, idempotency_key: { type: string, minLength: 1, maxLength: 128 }, expected_revision: { $ref: '#/components/schemas/DecimalUint64' }, manifest: { $ref: '#/components/schemas/ModuleManifest' }, manifest_signature_b64: { type: string, minLength: 1, maxLength: 512, description: 'Detached Ed25519 signature over the manifest RFC 8785 canonical JSON, unpadded base64url.' }, archive_base64: { type: string, description: 'Standard (padded) base64 of the verified module archive bytes.' } }
+      properties: { source: { $ref: '#/components/schemas/PackageSource' }, upgrade_core_if_needed: { type: boolean, default: false, description: 'When the chosen module release needs a newer core than the node runs, update the node to the hub''s core first (202 + job). Default off: nothing is upgraded unless asked.' }, idempotency_key: { type: string, minLength: 1, maxLength: 128 }, expected_revision: { $ref: '#/components/schemas/DecimalUint64' }, manifest: { $ref: '#/components/schemas/ModuleManifest' }, manifest_signature_b64: { type: string, minLength: 1, maxLength: 512, description: 'Detached Ed25519 signature over the manifest RFC 8785 canonical JSON, unpadded base64url.' }, archive_base64: { type: string, description: 'Standard (padded) base64 of the verified module archive bytes.' } }
     ModuleLifecycleRequest:
       type: object
       required: [idempotency_key, expected_revision]

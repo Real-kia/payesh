@@ -52,6 +52,17 @@
             <span class="release-tag mono">v{module.latest_version}</span>
           </div>
           {#if module.description}<p>{module.description}</p>{/if}
+          {#if module.core_compatibility?.incompatible_servers.length}
+            {@const behind = module.core_compatibility.incompatible_servers}
+            <details class="core-gap">
+              <summary><Icon name="alert-triangle" size={13} />{behind.length} {behind.length === 1 ? 'server needs' : 'servers need'} a newer core for {module.core_compatibility.latest_release}</summary>
+              <ul>
+                {#each behind as item (item.server_id)}
+                  <li><strong>{item.server_name}</strong> <span class="mono">core v{item.core_version}</span>, needs v{item.required_core}. {item.latest_compatible_release ? `Gets ${item.latest_compatible_release}.` : 'No release fits.'}</li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
           {#if !readOnly}
             <button class="button small" type="button" disabled={module.install_supported === false || busy || !hasServers} onclick={() => onInstall(module)}>
               {module.install_supported === false ? 'Requires Payesh update' : 'Install or manage'}
@@ -82,6 +93,9 @@
   .module-top h2 :global(svg) { flex-shrink: 0; color: var(--muted); }
   .module-card p { flex: 1; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
   .module-card .button { align-self: flex-start; margin-top: 4px; }
+  .core-gap { font-size: 12.5px; color: var(--ink-secondary); }
+  .core-gap summary { display: flex; align-items: center; gap: 6px; color: var(--warning); cursor: pointer; }
+  .core-gap ul { display: grid; gap: 4px; margin: 8px 0 0; padding-left: 18px; }
   .release-tag { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius-xs); color: var(--muted); font-size: 12px; }
   .module-card h2 { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; font-size: 14px; }
 </style>

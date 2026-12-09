@@ -68,6 +68,9 @@ type InstallService struct {
 	DownloadBaseURL    string
 	MatrixDir          string
 	ReleaseVersion     string
+	// NodeArtifacts chooses the core release new servers get and finds its
+	// files. Without it the matrix and the hub's own files are used as-is.
+	NodeArtifacts *install.NodeArtifactResolver
 
 	Authority        *transport.CertificateAuthority
 	TransportURL     string
@@ -93,6 +96,17 @@ func NewInstallService(store *monitoring.Store) (*InstallService, error) {
 		return nil, errors.New("install service requires store")
 	}
 	return &InstallService{Store: store, Downloads: &install.DownloadRegistry{}, MatrixDir: "/usr/share/payesh/matrix", pending: make(map[string]install.SSHInstallOptions), notify: make(chan struct{}, 1)}, nil
+}
+
+// selectArtifacts returns the installation files for arch and role and the
+// core release they are ("" when unknown).
+func (s *InstallService) selectArtifacts(ctx context.Context, arch, role string) (map[string]string, string, error) {
+	if s.NodeArtifacts != nil {
+		resolved, err := s.NodeArtifacts.Select(ctx, s.InstallerPath, s.Artifacts, arch, role, s.VerifyArtifact)
+		return resolved.Paths, resolved.Version, err
+	}
+	paths, err := install.SelectLinuxArtifacts(s.InstallerPath, s.Artifacts, s.MatrixDir, arch, role, s.VerifyArtifact)
+	return paths, "", err
 }
 
 func (s *InstallService) wakeWorker() {
@@ -358,6 +372,7 @@ func (s *InstallService) optionsFor(request installRequest) install.SSHInstallOp
 			nodeIdentityJSON, _ = json.Marshal(identity)
 		}
 	}
+	selectedRelease := new(string)
 	var download func(context.Context, string, string) (install.ArtifactDownload, error)
 	baseURL := request.downloadBaseURL
 	if baseURL == "" {
@@ -365,10 +380,11 @@ func (s *InstallService) optionsFor(request installRequest) install.SSHInstallOp
 	}
 	if s.Downloads != nil && baseURL != "" {
 		download = func(ctx context.Context, arch, role string) (install.ArtifactDownload, error) {
-			paths, err := install.SelectLinuxArtifacts(s.InstallerPath, s.Artifacts, s.MatrixDir, arch, role, s.VerifyArtifact)
+			paths, version, err := s.selectArtifacts(ctx, arch, role)
 			if err != nil {
 				return install.ArtifactDownload{}, err
 			}
+			*selectedRelease = version
 			return s.Downloads.Publish(ctx, baseURL, role, paths)
 		}
 	}
@@ -386,19 +402,23 @@ func (s *InstallService) optionsFor(request installRequest) install.SSHInstallOp
 		}
 	}
 	var selectArtifacts func(arch, role string) (map[string]string, error)
-	if proxy != nil || request.RelayServerID != "" {
+	if proxy != nil || request.RelayServerID != "" || download == nil {
 		// Proxied targets often have no internet of their own: upload the
 		// files over the proxied SSH connection instead of downloading, using
 		// the hub's build for the target's architecture.
 		download = nil
 		selectArtifacts = func(arch, role string) (map[string]string, error) {
-			return install.SelectLinuxArtifacts(s.InstallerPath, s.Artifacts, s.MatrixDir, arch, role, s.VerifyArtifact)
+			paths, version, err := s.selectArtifacts(context.Background(), arch, role)
+			if err == nil {
+				*selectedRelease = version
+			}
+			return paths, err
 		}
 	}
 	return install.SSHInstallOptions{
 		Proxy: proxy, NodeProxy: nodeProxy, NodeProxyAuto: request.nodeRoute() == "auto", SelectArtifacts: selectArtifacts,
 		ServerID:          string(serverID),
-		DownloadArtifacts: download, ReleaseVersion: s.ReleaseVersion,
+		DownloadArtifacts: download, ReleaseVersion: s.ReleaseVersion, SelectedRelease: selectedRelease,
 		TransportURL:     transportURL,
 		NodeIdentityJSON: nodeIdentityJSON,
 		HubTrustPEM:      hubTrustPEM,
@@ -537,7 +557,11 @@ func (s *InstallService) RunOnce(ctx context.Context, id string) (outcome contra
 	progressMu.Lock()
 	latest := currentJob
 	progressMu.Unlock()
-	completed, err := s.Store.TransitionJob(ctx, id, latest.Revision, contracts.JobSucceeded, 100, nil, s.now())
+	installed := ""
+	if opts.SelectedRelease != nil {
+		installed = *opts.SelectedRelease
+	}
+	completed, err := s.Store.TransitionJobWithResult(ctx, id, latest.Revision, contracts.JobSucceeded, 100, nil, &contracts.ActionResponse{RequestID: id, Accepted: true, InstalledVersion: installed}, s.now())
 	if err == nil {
 		s.clearPending(id)
 	}

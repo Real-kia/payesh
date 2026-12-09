@@ -111,7 +111,10 @@
           {/if}
         </div>
         <div class="col-platform"><span>{server.platform || '—'}</span><small class="mono">{server.architecture || '—'}</small></div>
-        <div class="col-version mono tabular" title={server.role === 'node' ? `Node agent v${nodeVersionOf(server)}, installed from release v${server.version}` : `v${server.version}`}>{nodeVersionOf(server) && nodeVersionOf(server) !== '—' ? `v${nodeVersionOf(server)}` : '—'}</div>
+        <div class="col-version mono tabular" title={server.coreBehindHub ? `Core v${server.version} is older than the hub's v${server.coreBehindHub}. Packages signed for newer cores can't be installed until it is updated.` : server.role === 'node' ? `Node agent v${nodeVersionOf(server)}, installed from release v${server.version}` : `v${server.version}`}>
+          <span>{nodeVersionOf(server) && nodeVersionOf(server) !== '—' ? `v${nodeVersionOf(server)}` : '—'}</span>
+          {#if server.coreBehindHub}<small class="core-behind">core v{server.version} · hub v{server.coreBehindHub}</small>{:else if server.role === 'node' && server.version && server.version !== '—' && server.version.replace(/^v/, '') !== nodeVersionOf(server)}<small>core v{server.version}</small>{/if}
+        </div>
         <div class="col-contact">{detail(server)}</div>
         <div class="col-action" aria-hidden="true"><Icon name="chevron-right" size={16} /></div>
       </a>
@@ -187,6 +190,8 @@
 
   .col-platform, .col-contact, .col-version { min-width: 0; color: var(--ink-secondary); font-size: 12px; }
   .col-platform small { display: block; margin-top: 3px; color: var(--muted); }
+  .col-version small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+  .col-version small.core-behind { color: var(--warning); }
   .col-contact { color: var(--muted); }
 
   .col-action { display: flex; justify-content: flex-end; color: var(--muted); opacity: 0.5; transition: opacity var(--transition-fast); }

@@ -48,7 +48,7 @@ func (s *Service) runRemoteAction(ctx context.Context, serverID contracts.Server
 			if request.Manifest != nil || request.ArchiveBase64 != "" || request.ManifestSignatureB64 != "" {
 				return zero, errors.New("choose a package source or inline package data")
 			}
-			manifest, signature, data, err := s.Sources.Load(ctx, *request.Source, moduleID, server.Architecture)
+			manifest, signature, data, err := s.loadPackage(ctx, *request.Source, server, moduleID)
 			if err != nil {
 				return zero, err
 			}
@@ -58,6 +58,11 @@ func (s *Service) runRemoteAction(ctx context.Context, serverID contracts.Server
 			archive, err = base64.StdEncoding.DecodeString(request.ArchiveBase64)
 			if err != nil {
 				return zero, errors.New("archive_base64 is not valid base64")
+			}
+			if request.Manifest != nil {
+				if err := s.checkCore(ctx, *request.Manifest, server, PackageSource{}); err != nil {
+					return zero, err
+				}
 			}
 		}
 		if err := s.Manager.validateRemotePackage(server, moduleID, args, archive); err != nil {
@@ -75,6 +80,9 @@ func (s *Service) runRemoteAction(ctx context.Context, serverID contracts.Server
 	if response.Error != nil {
 		if response.Error.Code == "module_revision_conflict" {
 			return zero, monitoring.ErrModuleRevisionConflict
+		}
+		if response.Error.Code == CodeCoreTooOld || response.Error.Code == CodeCoreTooNew {
+			return zero, CoreCompatibilityFromFields(response.Error.Code, response.Error.Fields)
 		}
 		return zero, errors.New(response.Error.Message)
 	}
@@ -144,7 +152,16 @@ func (m *Manager) ExecuteNodeAction(ctx context.Context, request contracts.Actio
 		if !found {
 			return fail("invalid_module_action", errors.New("node server record is missing"))
 		}
+		if m.CoreVersion != "" {
+			server.Version = m.CoreVersion
+		}
 		if err := m.validateRemotePackage(server, moduleID, args, archive); err != nil {
+			var incompatible *CoreCompatibilityError
+			if errors.As(err, &incompatible) {
+				response = fail(incompatible.Code, err)
+				response.Error.Fields = incompatible.Fields()
+				return response
+			}
 			return fail("invalid_module_package", err)
 		}
 		result, err = m.Install(ctx, InstallRequest{ServerID: serverID, ModuleID: moduleID, Manifest: *args.Manifest, ManifestSignatureB64: args.Signature, Archive: archive, ExpectedRevision: args.Revision})

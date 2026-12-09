@@ -586,6 +586,9 @@ type LogSourcePage struct {
 }
 
 type ServerPage struct {
+	// HubVersion is the hub's own core version, for comparing with each
+	// server's version.
+	HubVersion string             `json:"hub_version,omitempty"`
 	Items      []contracts.Server `json:"items"`
 	NextCursor string             `json:"next_cursor,omitempty"`
 	Truncated  bool               `json:"truncated,omitempty"`
@@ -1469,6 +1472,7 @@ func (s *Store) QueryScopedServerPage(ctx context.Context, limit int, cursor str
 	}
 	defer rows.Close()
 	page := ServerPage{Items: make([]contracts.Server, 0, limit)}
+	page.HubVersion, _ = coreDrift("")
 	for rows.Next() {
 		server, err := scanServer(rows)
 		if err != nil {
@@ -1552,6 +1556,7 @@ func scanServer(row scanner) (contracts.Server, error) {
 		return contracts.Server{}, fmt.Errorf("decode server capabilities: %w", err)
 	}
 	server.AgentVersion = server.Version
+	server.HubVersion, server.CoreBehindHub = coreDrift(server.Version)
 	if server.Role == "node" {
 		for _, capability := range server.Capabilities {
 			if reported, ok := strings.CutPrefix(capability, version.NodeCapabilityPrefix); ok && reported != "" {

@@ -49,12 +49,17 @@ func TestPackageSourceInstallTransports(t *testing.T) {
 			} else {
 				var baseURL string
 				remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == "/repos/example/packages/releases/latest" {
-						assets := []map[string]string{}
-						for name := range files {
-							assets = append(assets, map[string]string{"name": name, "browser_download_url": baseURL + "/" + name})
-						}
-						json.NewEncoder(w).Encode(map[string]any{"assets": assets})
+					assets := []map[string]string{}
+					for name := range files {
+						assets = append(assets, map[string]string{"name": name, "browser_download_url": baseURL + "/" + name})
+					}
+					release := map[string]any{"tag_name": "v0.9.29", "assets": assets}
+					switch r.URL.Path {
+					case "/repos/example/packages/releases/latest", "/repos/example/packages/releases/tags/v0.9.29":
+						json.NewEncoder(w).Encode(release)
+						return
+					case "/repos/example/packages/releases":
+						json.NewEncoder(w).Encode([]any{release})
 						return
 					}
 					if data, ok := files[filepath.Base(r.URL.Path)]; ok {

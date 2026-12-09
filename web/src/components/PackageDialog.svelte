@@ -4,7 +4,7 @@
   import Icon from '../Icon.svelte';
   import Modal from '../Modal.svelte';
   import StatusPill from './StatusPill.svelte';
-  import { ApiError, apiClient, type Module, type ModuleInstallation, type PackageSource } from '../api';
+  import { ApiError, apiClient, type Job, type Module, type ModuleInstallation, type PackageSource } from '../api';
   import { PREVIEW_MODE } from '../lib/env';
   import { operationKey } from '../lib/ops';
   import { roleLabel } from '../lib/format';
@@ -41,6 +41,8 @@
 
   let results = $state<TargetResult[]>([]);
   let running = $state(false);
+  // Off by default: a node's core is only updated when the owner asks.
+  let upgradeCore = $state(false);
 
   const connected = $derived(servers.filter((server) => server.connectionState === 'connected'));
   const target = $derived(servers.find((server) => server.id === serverId));
@@ -49,6 +51,9 @@
   const finished = $derived(results.filter((item) => item.status === 'done' || item.status === 'failed').length);
   const failed = $derived(results.filter((item) => item.status === 'failed').length);
   const releaseLabel = $derived(version.trim() || module.release || module.latest_version || 'latest');
+  // Selected servers whose core cannot run the newest release of this module.
+  const behind = $derived((module.core_compatibility?.incompatible_servers ?? []).filter((item) => serverId === ALL ? connected.some((server) => server.id === item.server_id) : item.server_id === serverId));
+  const behindNodes = $derived(behind.filter((item) => servers.find((server) => server.id === item.server_id)?.role === 'node'));
 
   async function loadStatus(): Promise<void> {
     installations = [];
@@ -123,9 +128,19 @@
         if (existing && busyStates.includes(existing.state)) throw new Error(`Another package operation is in progress (${existing.state}).`);
         const updating = existing?.state === 'enabled' || existing?.state === 'installed-disabled';
         row.message = updating ? 'Downloading, verifying and updating…' : 'Downloading, verifying and installing…';
-        const result = await apiClient.installModuleSource(row.server.id, module.id, source, existing?.revision ?? '0', operationKey(updating ? 'package-update' : 'package-install'));
+        const started = await apiClient.installModuleSource(row.server.id, module.id, source, existing?.revision ?? '0', operationKey(updating ? 'package-update' : 'package-install'), upgradeCore && row.server.role === 'node');
+        let coreVersion = '';
+        let result: ModuleInstallation;
+        if ('kind' in started) {
+          const job = await followCoreJob(started, row);
+          if (job.state !== 'succeeded' || !job.result?.module) throw new Error(job.error?.message || `The core update and install ended as ${job.state}.`);
+          result = job.result.module;
+          coreVersion = job.result.installed_version ?? '';
+        } else {
+          result = started;
+        }
         row.status = result.state === 'failed' ? 'failed' : 'done';
-        row.message = result.state === 'failed' ? (result.error?.message || 'The hub reported a failure.') : `${updating ? 'Updated' : 'Installed'}${result.version ? ` v${result.version}` : ''} · ${result.state === 'enabled' ? 'enabled' : 'installed, disabled'}`;
+        row.message = result.state === 'failed' ? (result.error?.message || 'The hub reported a failure.') : `${coreVersion ? `Core updated to v${coreVersion} · ` : ''}${updating ? 'Updated' : 'Installed'}${result.version ? ` v${result.version}` : ''} · ${result.state === 'enabled' ? 'enabled' : 'installed, disabled'}`;
       } catch (cause) {
         row.status = 'failed';
         row.message = cause instanceof Error ? cause.message : 'Installation failed.';
@@ -137,6 +152,18 @@
     else error = failed === results.length ? 'Installation failed. See the details above.' : `${failed} of ${results.length} servers failed. See the details above.`;
     onChanged();
     if (serverId !== ALL) void loadStatus();
+  }
+
+  // Follows a module-core-install job: the signed core update runs first,
+  // then the module install, and the job reports both as one result.
+  async function followCoreJob(job: Job, row: TargetResult): Promise<Job> {
+    let current = job;
+    while (current.state === 'queued' || current.state === 'running') {
+      row.message = current.progress < 60 ? 'Updating the core to the hub\'s release…' : current.progress < 75 ? 'Waiting for the node to report its new core…' : 'Installing the package…';
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      current = await apiClient.getJob(current.id);
+    }
+    return current;
   }
 
   async function act(action: 'enable' | 'disable' | 'remove'): Promise<void> {
@@ -200,6 +227,19 @@
     {/if}
   {:else if step === 'source'}
     <button class="button ghost small back" type="button" onclick={() => (step = 'target')}><Icon name="arrow-left" size={13} />{serverId === ALL ? 'All connected servers' : target ? serverLabel(target) : 'Change server'}</button>
+    {#if behind.length}
+      <div class="note warn">
+        <Icon name="alert-triangle" size={14} />
+        <div>
+          {#each behind as item (item.server_id)}
+            <p>{item.server_name} runs core v{item.core_version}; {module.core_compatibility?.latest_release} needs v{item.required_core}. {item.latest_compatible_release ? `It gets ${item.latest_compatible_release} instead.` : 'No published release fits its core.'}</p>
+          {/each}
+          {#if behindNodes.length}
+            <label class="check"><input type="checkbox" bind:checked={upgradeCore} /> Update {behindNodes.length === 1 ? 'the node\'s' : 'these nodes\''} core to the hub's release first, then install the newest package</label>
+          {/if}
+        </div>
+      </div>
+    {/if}
     {#if installed}
       <p class="note"><Icon name="refresh" size={14} /><span>Installed on this server{current?.version ? ` (v${current.version})` : ''}. Continuing updates it; an enabled package stays enabled.</span></p>
     {:else if serverId === ALL}
@@ -257,6 +297,12 @@
   .back { justify-self: start; }
   .note { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: var(--radius-md); background: var(--accent-bg); color: var(--ink-secondary); font-size: 12.5px; }
   .note :global(svg) { flex-shrink: 0; margin-top: 1px; color: var(--accent); }
+  .note.warn { border-color: color-mix(in srgb, var(--warning) 35%, transparent); background: var(--warning-bg); }
+  .note.warn :global(svg) { color: var(--warning); }
+  .note.warn > div { display: grid; gap: 6px; }
+  .note.warn p { margin: 0; }
+  .check { display: flex; align-items: flex-start; gap: 8px; color: var(--ink); font-weight: 550; }
+  .check input { margin-top: 2px; }
   .fields { display: grid; gap: 14px; }
   .link { font-size: 12.5px; }
   details summary { margin-bottom: 10px; color: var(--muted); cursor: pointer; font-size: 13px; }

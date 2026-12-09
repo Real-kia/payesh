@@ -784,7 +784,7 @@
       saveActiveInstall(null);
       detailTab = 'metrics';
       navigate('server', id);
-      showNotice('Server installed.');
+      showNotice(job.result?.installed_version ? `Server installed with Payesh v${job.result.installed_version}.` : 'Server installed.');
       return;
     }
 
@@ -1407,7 +1407,7 @@
     return {
       canDelete: server.can_delete, deletionBlockedReason: server.deletion_blocked_reason,
       id: server.id, name: server.name, countryCode: server.country_code, address: server.address, duplicateOf: server.duplicate_of, duplicateOfName: server.duplicate_of_name, tags: server.tags ?? [], addresses: server.addresses ?? [], role: server.role, architecture: server.architecture,
-      platform: server.platform, capabilities: [...caps], version: server.version ?? '—', agentVersion: server.agent_version,
+      platform: server.platform, capabilities: [...caps], version: server.version ?? '—', agentVersion: server.agent_version, coreBehindHub: server.core_behind_hub ? server.hub_version : undefined,
       lastHeartbeat: server.last_heartbeat ?? null, connectionState: server.connection_state,
       freshnessState: server.freshness_state, freshnessReason: server.freshness_reason,
       configurationRevision: server.configuration_revision, displayState: displayState(server),
@@ -1699,7 +1699,7 @@
       modules = [
         { id: 'cpu-controls', name: 'CPU Controls', description: 'Real-time CFS quota throttling and noisy neighbor containment via Linux cgroups v2.', latest_version: '0.1.0', resource_estimate_source: 'static' },
         { id: 'bandwidth-controls', name: 'Bandwidth Controls', description: 'Ingress and egress traffic shaping with tc / fq_codel queueing disciplines.', latest_version: '0.1.0', resource_estimate_source: 'static' },
-        { id: 'port-traffic', name: 'Port Traffic Accounting', description: 'Per-port iptables and nftables telemetry collection with byte counters.', latest_version: '0.1.0', resource_estimate_source: 'static' }
+        { id: 'port-traffic', name: 'Port Traffic Accounting', description: 'Per-port iptables and nftables telemetry collection with byte counters.', latest_version: '0.1.0', resource_estimate_source: 'static', core_compatibility: { latest_release: 'v0.1.1', required_core: '0.1.1', incompatible_servers: [{ server_id: 'server-us-00000002', server_name: 'Ashburn API', core_version: '0.1.0', code: 'core_too_old', required_core: '0.1.1', latest_compatible_module: '0.1.0', latest_compatible_release: 'v0.1.0' }] } }
       ];
       alertsState = 'ready';
       alerts = [

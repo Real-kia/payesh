@@ -31,17 +31,23 @@ type ServerID string
 type CollectorEpoch string
 
 type Server struct {
-	CanDelete             bool       `json:"can_delete"`
-	DeletionBlockedReason string     `json:"deletion_blocked_reason,omitempty"`
-	ID                    ServerID   `json:"id"`
-	Name                  string     `json:"name"`
-	Address               string     `json:"address,omitempty"`
-	Role                  string     `json:"role"`
-	Architecture          string     `json:"architecture"`
-	Platform              string     `json:"platform"`
-	Capabilities          []string   `json:"capabilities"`
-	Version               string     `json:"version,omitempty"`
-	AgentVersion          string     `json:"agent_version,omitempty"`
+	CanDelete             bool     `json:"can_delete"`
+	DeletionBlockedReason string   `json:"deletion_blocked_reason,omitempty"`
+	ID                    ServerID `json:"id"`
+	Name                  string   `json:"name"`
+	Address               string   `json:"address,omitempty"`
+	Role                  string   `json:"role"`
+	Architecture          string   `json:"architecture"`
+	Platform              string   `json:"platform"`
+	Capabilities          []string `json:"capabilities"`
+	Version               string   `json:"version,omitempty"`
+	AgentVersion          string   `json:"agent_version,omitempty"`
+	// HubVersion is the core version of the hub serving this record, and
+	// CoreBehindHub is true when the server's core (Version) is older. Module
+	// releases are signed with a min_core, so a server behind the hub may be
+	// unable to install the newest module releases until it is updated.
+	HubVersion            string     `json:"hub_version,omitempty"`
+	CoreBehindHub         bool       `json:"core_behind_hub,omitempty"`
 	LastHeartbeat         *time.Time `json:"last_heartbeat,omitempty"`
 	ConnectionState       string     `json:"connection_state"`
 	FreshnessState        string     `json:"freshness_state"`
@@ -722,6 +728,32 @@ type ModuleCatalogEntry struct {
 	EstimatedCompressedBytes uint64   `json:"estimated_compressed_bytes,string"`
 	EstimatedUnpackedBytes   uint64   `json:"estimated_unpacked_bytes,string"`
 	ResourceEstimateSource   string   `json:"resource_estimate_source"`
+	// CoreCompatibility compares the newest published release of the module
+	// with the core version of every server the caller can see. It is absent
+	// when the release index could not be read.
+	CoreCompatibility *ModuleCoreCompatibility `json:"core_compatibility,omitempty"`
+}
+
+// ModuleCoreCompatibility names the newest module release and the servers
+// whose core cannot run it.
+type ModuleCoreCompatibility struct {
+	LatestRelease       string                     `json:"latest_release"`
+	RequiredCore        string                     `json:"required_core"`
+	MaxCore             string                     `json:"max_core,omitempty"`
+	IncompatibleServers []ModuleIncompatibleServer `json:"incompatible_servers"`
+}
+
+// ModuleIncompatibleServer is one server that cannot run the newest module
+// release. LatestCompatibleModule/Release are empty when no published
+// release fits its core.
+type ModuleIncompatibleServer struct {
+	ServerID                ServerID `json:"server_id"`
+	ServerName              string   `json:"server_name"`
+	CoreVersion             string   `json:"core_version"`
+	Code                    string   `json:"code"`
+	RequiredCore            string   `json:"required_core"`
+	LatestCompatibleModule  string   `json:"latest_compatible_module"`
+	LatestCompatibleRelease string   `json:"latest_compatible_release,omitempty"`
 }
 
 // ModuleInstallation is the durable per-server module lifecycle record.
@@ -956,6 +988,9 @@ type ActionResponse struct {
 	Error      *Error              `json:"error,omitempty"`
 	CoreUpdate *CoreUpdateResult   `json:"core_update,omitempty"`
 	Module     *ModuleInstallation `json:"module,omitempty"`
+	// InstalledVersion is the core release an installation job put on the
+	// server, when known.
+	InstalledVersion string `json:"installed_version,omitempty"`
 }
 
 // Validate checks the transport-independent action envelope. The hub applies

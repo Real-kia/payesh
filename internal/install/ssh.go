@@ -109,6 +109,9 @@ type SSHInstallOptions struct {
 	OnProgress         func(stage string, progress uint8)
 	DownloadArtifacts  func(context.Context, string, string) (ArtifactDownload, error)
 	ReleaseVersion     string
+	// SelectedRelease, when set, receives the core release of the files the
+	// artifact callbacks handed out, so the caller can report it.
+	SelectedRelease *string
 
 	// Proxy carries the hub's SSH connection (ssh, scp, rsync and the host-key
 	// scan) through an HTTP CONNECT or SOCKS5 proxy or a relay node. When set,
