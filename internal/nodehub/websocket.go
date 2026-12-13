@@ -164,7 +164,10 @@ func serveNodeWebSocket(ctx context.Context, ws *transport.WebSocket, hub *Hub, 
 			}
 			for _, capability := range hello.Capabilities {
 				if capability == transport.MigrationCapability {
-					if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "hello_accepted", SentAt: time.Now().UTC(), Body: transport.MustJSON(map[string]bool{"ip_traffic": connection.supports(contracts.IPTrafficCapability)})}); err != nil {
+					if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "hello_accepted", SentAt: time.Now().UTC(), Body: transport.MustJSON(map[string]bool{
+						"ip_traffic":  connection.supports(contracts.IPTrafficCapability),
+						"connections": connection.supports(contracts.ConnectionsCapability),
+					})}); err != nil {
 						return
 					}
 					break
@@ -274,6 +277,17 @@ func serveNodeWebSocket(ctx context.Context, ws *transport.WebSocket, hub *Hub, 
 				if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "ip_traffic_ack", SentAt: now, Body: transport.MustJSON(ack)}); err != nil {
 					return
 				}
+			}
+		case "connections":
+			if connection == nil || !connection.supports(contracts.ConnectionsCapability) {
+				return
+			}
+			var snapshot contracts.NetworkConnectionsSnapshot
+			if err := transport.DecodeBody(envelope.Body, &snapshot); err != nil {
+				continue
+			}
+			if hub.Connections != nil {
+				hub.Connections.Record(connection.ServerID, snapshot)
 			}
 		case "action_response":
 			if connection == nil {

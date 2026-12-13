@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import TrafficChart from '../../TrafficChart.svelte';
+  import ConnectionsPanel from '../../components/ConnectionsPanel.svelte';
   import StatusPill from '../../components/StatusPill.svelte';
   import { ApiError, apiClient, type IPTrafficResponse, type TrafficUsage } from '../../api';
   import { formatNetworkRate } from '../../network';
@@ -247,6 +248,8 @@
     </div>
   {/if}
 </article>
+
+<ConnectionsPanel serverId={server.id} {timezone} {onAuthExpired} />
 
 <style>
   .rates { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: var(--gap); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }

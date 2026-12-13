@@ -143,3 +143,20 @@ export const previewProcesses = [
   { pid: 2077, name: 'sshd', uid: 0, state: 'S', threads: 1, memory_bytes: '8388608', cpu_percent: 0, read_bytes_per_second: null, write_bytes_per_second: null, connections: 2 },
   { pid: 3120, name: 'redis-server', uid: 999, state: 'S', threads: 5, memory_bytes: '75497472', cpu_percent: 3.1, read_bytes_per_second: 0, write_bytes_per_second: 4096, connections: 21 }
 ];
+
+export const previewConnections = [
+  { protocol: 'tcp', local_addr: '0.0.0.0', local_port: 22, remote_addr: '0.0.0.0', remote_port: 0, state: 'LISTEN', pid: 2077, process: 'sshd' },
+  { protocol: 'tcp6', local_addr: '::', local_port: 80, remote_addr: '::', remote_port: 0, state: 'LISTEN', pid: 902, process: 'nginx' },
+  { protocol: 'tcp6', local_addr: '::', local_port: 443, remote_addr: '::', remote_port: 0, state: 'LISTEN', pid: 902, process: 'nginx' },
+  { protocol: 'tcp', local_addr: '127.0.0.1', local_port: 5432, remote_addr: '0.0.0.0', remote_port: 0, state: 'LISTEN', pid: 1210, process: 'postgres' },
+  { protocol: 'tcp', local_addr: '127.0.0.1', local_port: 6379, remote_addr: '0.0.0.0', remote_port: 0, state: 'LISTEN', pid: 3120, process: 'redis-server' },
+  { protocol: 'udp', local_addr: '0.0.0.0', local_port: 53, remote_addr: '0.0.0.0', remote_port: 0, state: 'LISTEN', pid: 55, process: 'systemd-resolve' },
+  { protocol: 'tcp', local_addr: '198.51.100.14', local_port: 443, remote_addr: '203.0.113.42', remote_port: 51822, state: 'ESTABLISHED', pid: 902, process: 'nginx' },
+  { protocol: 'tcp', local_addr: '198.51.100.14', local_port: 443, remote_addr: '192.0.2.88', remote_port: 49310, state: 'ESTABLISHED', pid: 902, process: 'nginx' },
+  { protocol: 'tcp', local_addr: '198.51.100.14', local_port: 22, remote_addr: '192.0.2.10', remote_port: 60144, state: 'ESTABLISHED', pid: 2077, process: 'sshd' },
+  { protocol: 'tcp', local_addr: '127.0.0.1', local_port: 5432, remote_addr: '127.0.0.1', remote_port: 41208, state: 'ESTABLISHED', pid: 1210, process: 'postgres' },
+  { protocol: 'tcp', local_addr: '127.0.0.1', local_port: 6379, remote_addr: '127.0.0.1', remote_port: 38814, state: 'ESTABLISHED', pid: 3120, process: 'redis-server' },
+  { protocol: 'tcp', local_addr: '198.51.100.14', local_port: 443, remote_addr: '203.0.113.91', remote_port: 55201, state: 'TIME_WAIT' },
+  { protocol: 'tcp', local_addr: '198.51.100.14', local_port: 51022, remote_addr: '198.51.100.200', remote_port: 443, state: 'CLOSE_WAIT', pid: 1311, process: 'node' },
+  { protocol: 'udp6', local_addr: '::', local_port: 51820, remote_addr: '::', remote_port: 0, state: 'LISTEN' }
+];

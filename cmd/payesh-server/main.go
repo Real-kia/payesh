@@ -26,6 +26,7 @@ import (
 
 	"github.com/Real-kia/payesh/internal/alerts"
 	"github.com/Real-kia/payesh/internal/collector"
+	"github.com/Real-kia/payesh/internal/connections"
 	"github.com/Real-kia/payesh/internal/contracts"
 	"github.com/Real-kia/payesh/internal/fleet"
 	"github.com/Real-kia/payesh/internal/geo"
@@ -198,6 +199,7 @@ func main() {
 	}()
 	var enrollmentAuthority *transport.CertificateAuthority
 	var nodeHub *nodehub.Hub
+	connectionsService := connections.NewService()
 	if nodeConfig.Enabled() || *bootstrapSecret != "" {
 		enrollmentAuthority, err = transport.NewPersistentCertificateAuthority(time.Now().UTC(), store)
 		if err != nil {
@@ -209,6 +211,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "configure node transport hub:", err)
 			os.Exit(1)
 		}
+		nodeHub.Connections = connectionsService
 	}
 	retentionDone := make(chan struct{})
 	go func() {
@@ -485,7 +488,7 @@ func main() {
 			}
 			bandwidthService = handlerService{handler: proxy}
 		}
-		api, apiErr := fleet.NewAPIWithOptions(store, *bootstrapSecret, fleet.Options{SecureCookies: *secureBrowserCookies, TrustedProxyCIDRs: splitCommaList(*trustedProxyCIDRs), AlertService: alertService, NotificationDestinations: destinationManager, TrafficService: trafficService, ModuleService: moduleService, ProcessMonitoringService: processRuntime, CPUControlService: cpuControlService, BandwidthService: bandwidthService, PortTrafficService: portTrafficService, IPTrafficService: ipTrafficService, EnrollmentAuthority: enrollmentAuthority, UpdateScheduler: updateScheduler, SharedUpdateScope: sharedUpdateScope, InstallService: installService, HTTPSSettings: httpsManager.Handler(ctx), NodeTransportSettings: nodePorts.Handler()})
+		api, apiErr := fleet.NewAPIWithOptions(store, *bootstrapSecret, fleet.Options{SecureCookies: *secureBrowserCookies, TrustedProxyCIDRs: splitCommaList(*trustedProxyCIDRs), AlertService: alertService, NotificationDestinations: destinationManager, TrafficService: trafficService, ModuleService: moduleService, ProcessMonitoringService: processRuntime, CPUControlService: cpuControlService, BandwidthService: bandwidthService, PortTrafficService: portTrafficService, IPTrafficService: ipTrafficService, ConnectionsService: connectionsService, EnrollmentAuthority: enrollmentAuthority, UpdateScheduler: updateScheduler, SharedUpdateScope: sharedUpdateScope, InstallService: installService, HTTPSSettings: httpsManager.Handler(ctx), NodeTransportSettings: nodePorts.Handler()})
 		if apiErr != nil {
 			fmt.Fprintln(os.Stderr, "create browser API:", apiErr)
 			os.Exit(1)

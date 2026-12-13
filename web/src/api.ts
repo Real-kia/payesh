@@ -607,6 +607,18 @@ export class ApiClient {
     return this.request<IPTrafficResponse>(`/servers/${encodeURIComponent(serverId)}/ip-traffic${queryString({ sort: params.sort })}`, { signal: params.signal });
   }
 
+  queryConnections(serverId: string, params: { view?: 'all' | 'active' | 'listening'; protocol?: 'all' | 'tcp' | 'udp'; state?: string; search?: string } & QueryOptions = {}): Promise<ConnectionsResponse> {
+    return this.request<ConnectionsResponse>(
+      `/servers/${encodeURIComponent(serverId)}/connections${queryString({
+        view: params.view,
+        protocol: params.protocol,
+        state: params.state,
+        search: params.search
+      })}`,
+      { signal: params.signal }
+    );
+  }
+
   listLogSources(serverId: string, options: QueryOptions = {}): Promise<LogSourcePage> {
     return this.request<LogSourcePage>(`/servers/${encodeURIComponent(serverId)}/logs/sources${queryString({ limit: 200 })}`, { signal: options.signal });
   }
@@ -625,3 +637,36 @@ export type ProcessSample = {
  connections: number | null;
 };
 export type ProcessSnapshot = { sampled_at: string; interval_seconds: number; total: number; matched: number; truncated: boolean; network_accounting: 'connections-only'; items: ProcessSample[] };
+
+export type NetworkConnection = {
+  protocol: string;
+  local_addr: string;
+  local_port: number;
+  remote_addr: string;
+  remote_port: number;
+  state: string;
+  pid?: number;
+  process?: string;
+};
+
+export type ConnectionSummary = {
+  total: number;
+  established: number;
+  listening: number;
+  time_wait: number;
+  close_wait: number;
+  syn: number;
+  udp: number;
+  other: number;
+};
+
+export type ConnectionsResponse = {
+  server_id: string;
+  available: boolean;
+  stale: boolean;
+  observed_at?: string;
+  truncated: boolean;
+  summary: ConnectionSummary;
+  matched: number;
+  items: NetworkConnection[];
+};

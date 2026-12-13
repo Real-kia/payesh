@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Real-kia/payesh/internal/collector"
+	"github.com/Real-kia/payesh/internal/connections"
 	"github.com/Real-kia/payesh/internal/contracts"
 	"github.com/Real-kia/payesh/internal/monitoring"
 	"github.com/Real-kia/payesh/internal/netproxy"
@@ -177,7 +178,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "open sample spool:", err)
 			os.Exit(1)
 		}
-		capabilities := []string{"metrics", "traffic", "sampling-policy", transport.MigrationCapability, transport.RelayCapability, transport.AddressesCapability, contracts.IPTrafficCapability, version.NodeCapabilityPrefix + version.NodeVersion()}
+		capabilities := []string{"metrics", "traffic", "sampling-policy", transport.MigrationCapability, transport.RelayCapability, transport.AddressesCapability, contracts.IPTrafficCapability, contracts.ConnectionsCapability, version.NodeCapabilityPrefix + version.NodeVersion()}
 		// The relay costs nothing until the hub makes this node a relay.
 		relay := &netproxy.RelayListener{}
 		var actionHandler func(context.Context, contracts.ActionRequest) contracts.ActionResponse
@@ -204,6 +205,9 @@ func main() {
 			Addresses:           monitoring.LocalInterfaceAddresses,
 			IPTrafficSnapshot: func() (contracts.IPTrafficSnapshot, error) {
 				return readIPTrafficSnapshot(filepath.Join(*root, "run/payesh", "ip-traffic-"+string(configuredNodeIdentity.ServerID)+".json"))
+			},
+			ConnectionsSnapshot: func() (contracts.NetworkConnectionsSnapshot, error) {
+				return connections.Collect(time.Now().UTC(), filepath.Join(*root, "proc"))
 			},
 			Proxy: hubProxy,
 			Logf:  func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) },

@@ -31,6 +31,9 @@ type Hub struct {
 	Ports          *NodePorts
 	CA             *transport.CertificateAuthority
 	Store          *monitoring.Store
+	Connections    interface {
+		Record(contracts.ServerID, contracts.NetworkConnectionsSnapshot) bool
+	}
 	mu             sync.Mutex
 	connections    map[contracts.ServerID]*Connection
 	observerMu     sync.RWMutex

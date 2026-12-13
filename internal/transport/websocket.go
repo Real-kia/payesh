@@ -195,6 +195,8 @@ type AgentClient struct {
 	IPTrafficSnapshot       func() (contracts.IPTrafficSnapshot, error)
 	ipTrafficAccepted       bool
 	ipTrafficAcknowledgedAt time.Time
+	ConnectionsSnapshot     func() (contracts.NetworkConnectionsSnapshot, error)
+	connectionsAccepted     bool
 	// addressState is per connection: what was last reported and when the
 	// interfaces were last read.
 	addressesSent    bool
@@ -286,6 +288,7 @@ func (a *AgentClient) session(ctx context.Context, ws *WebSocket, batches <-chan
 	go a.readIncoming(ctx, ws, incoming, readErr)
 	a.addressesSent = false
 	a.ipTrafficAccepted = false
+	a.connectionsAccepted = false
 	a.moduleArchiveID, a.moduleArchive = "", nil
 	a.ipTrafficAcknowledgedAt = time.Time{}
 	var ipTrafficTicks <-chan time.Time
@@ -293,6 +296,12 @@ func (a *AgentClient) session(ctx context.Context, ws *WebSocket, batches <-chan
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		ipTrafficTicks = ticker.C
+	}
+	var connectionsTicks <-chan time.Time
+	if a.ConnectionsSnapshot != nil {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		connectionsTicks = ticker.C
 	}
 	if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "hello", SentAt: time.Now().UTC(), Body: MustJSON(a.Hello)}); err != nil {
 		return err
@@ -355,6 +364,16 @@ func (a *AgentClient) session(ctx context.Context, ws *WebSocket, batches <-chan
 					}
 				}
 			}
+		case <-connectionsTicks:
+			if a.connectionsAccepted {
+				snapshot, err := a.ConnectionsSnapshot()
+				now := time.Now().UTC()
+				if err == nil && !snapshot.ObservedAt.IsZero() && now.Sub(snapshot.ObservedAt) <= time.Minute {
+					if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "connections", SentAt: now, Body: MustJSON(snapshot)}); err != nil {
+						return err
+					}
+				}
+			}
 		case <-heartbeat.C:
 			if err := ws.WriteEnvelope(contracts.Envelope{Protocol: contracts.NodeProtocol, Message: "heartbeat", SentAt: time.Now().UTC(), Body: MustJSON(contracts.Heartbeat{ServerID: a.Identity.ServerID, SentAt: time.Now().UTC(), Health: "healthy"})}); err != nil {
 				return err
@@ -410,10 +429,12 @@ func (a *AgentClient) handleIncoming(ctx context.Context, ws *WebSocket, message
 	envelope := message.envelope
 	if envelope.Message == "hello_accepted" {
 		var features struct {
-			IPTraffic bool `json:"ip_traffic"`
+			IPTraffic   bool `json:"ip_traffic"`
+			Connections bool `json:"connections"`
 		}
 		if len(envelope.Body) > 0 && DecodeBody(envelope.Body, &features) == nil {
 			a.ipTrafficAccepted = features.IPTraffic
+			a.connectionsAccepted = features.Connections
 		}
 		if a.previousURL != "" {
 			if err := a.SaveEndpoint(a.URL, ""); err != nil {
