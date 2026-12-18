@@ -278,6 +278,9 @@ func (a *API) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		a.joinScriptDownloads.ServeHTTP(w, r)
 		return
 	}
+	if api.DocsHandler(w, r) {
+		return
+	}
 	if r.URL.Path == "/healthz" {
 		a.monitoring.ServeHTTP(w, r)
 		return
