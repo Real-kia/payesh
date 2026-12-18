@@ -110,6 +110,9 @@ type Store struct {
 
 const readerConnections = 4
 
+// readerConnMaxLifetime bounds how long a pooled reader connection lives.
+const readerConnMaxLifetime = time.Minute
+
 // readDB returns the query-only pool, or the writer when none is open.
 func (s *Store) readDB() *sql.DB {
 	if s.reader != nil {
@@ -130,6 +133,9 @@ func openReader(dsn string) (*sql.DB, error) {
 	reader.SetMaxOpenConns(readerConnections)
 	reader.SetMaxIdleConns(readerConnections)
 	reader.SetConnMaxIdleTime(5 * time.Minute)
+	// Recycle connections so none stays on an old WAL snapshot or holds back
+	// checkpointing indefinitely.
+	reader.SetConnMaxLifetime(readerConnMaxLifetime)
 	return reader, nil
 }
 
@@ -2651,6 +2657,9 @@ func (s *Store) QueryMetricsWithGapCursor(ctx context.Context, serverID contract
 	if err != nil {
 		return MetricPage{}, err
 	}
+	// Early error returns below must not leave the reader pinned to a WAL
+	// snapshot; Close is idempotent, so the explicit closes still run.
+	defer rows.Close()
 	page := MetricPage{Samples: make([]contracts.MetricSample, 0, limit), Rollups: make([]Rollup, 0), Coverage: map[string]float64{}}
 	responseBytes := 0
 	const metricResponseHeadroom = 128 << 10 // coverage, gaps, and JSON envelope

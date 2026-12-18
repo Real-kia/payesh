@@ -10,7 +10,9 @@ import (
 // checkpointForStorage reclaims journal space before pressure deletes history.
 // A reader can pin a WAL snapshot indefinitely. Waiting for it with SQLite's
 // normal write timeout blocks the single writer, and deleting more rows only
-// grows that pinned journal. Report contention immediately instead.
+// grows that pinned journal. Advance the WAL with a non-blocking PASSIVE
+// checkpoint, then truncate it when no reader remains, and report contention
+// immediately instead of waiting.
 func (s *Store) checkpointForStorage(ctx context.Context) (reclaimed bool, err error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
@@ -33,11 +35,24 @@ func (s *Store) checkpointForStorage(ctx context.Context) (reclaimed bool, err e
 		err = errors.Join(err, restoreErr)
 	}()
 	var busy, frames, checkpointed int
-	if err := conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &checkpointed); err != nil {
+	// PASSIVE never blocks and advances the WAL as far as readers allow, so
+	// frames keep being copied even while a reader is active.
+	if err := conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`).Scan(&busy, &frames, &checkpointed); err != nil {
 		if IsBusyError(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	return busy == 0, nil
+	if frames == checkpointed {
+		// Everything is in the database file. Try to reset the log; TRUNCATE
+		// reports busy instead of waiting when a reader still blocks it.
+		if err := conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &checkpointed); err != nil {
+			if IsBusyError(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		return busy == 0, nil
+	}
+	return false, nil
 }
