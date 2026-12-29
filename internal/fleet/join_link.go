@@ -333,6 +333,9 @@ func (s *InstallService) mintFromLink(ctx context.Context, link *joinLink, reque
 		ID: newEnrollmentJobID(), Kind: enrollmentJobKind, State: contracts.JobQueued,
 		IdempotencyKey: key, TargetServerID: serverID, ExpiresAt: enrollment.ExpiresAt,
 	}, enrollmentRequestHash(serverID, enrollmentRequest{Token: enrollment.Token, IdempotencyKey: key}), now)
+	if errors.Is(err, monitoring.ErrJobLimit) {
+		return nil, fmt.Errorf("could not create the enrollment job: %w", err)
+	}
 	if err != nil {
 		return nil, errors.New("could not create the enrollment job")
 	}

@@ -665,6 +665,7 @@ type PruneStats struct {
 	LogEntries     int64
 	AlertHistory   int64
 	Incidents      int64
+	FinishedJobs   int64
 }
 
 func OpenStore(ctx context.Context, path string, options StoreOptions) (*Store, error) {
@@ -3523,6 +3524,11 @@ func (s *Store) Prune(ctx context.Context, now time.Time, policy RetentionPolicy
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE kind='module-action' AND expires_at<?`, FormatPersistedTime(now.Add(-time.Hour))); err != nil {
 		return stats, err
 	}
+	finishedJobs, err := s.pruneFinishedJobs(ctx, now)
+	if err != nil {
+		return stats, err
+	}
+	stats.FinishedJobs = finishedJobs
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM ip_traffic_history WHERE observed_at<?`, FormatPersistedTime(now.Add(-time.Hour))); err != nil {
 		return stats, err
 	}

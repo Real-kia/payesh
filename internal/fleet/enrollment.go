@@ -257,8 +257,8 @@ func (s *EnrollmentService) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, monitoring.ErrJobIdempotencyConflict):
 			writeFleetError(w, http.StatusConflict, "idempotency_conflict", "idempotency key was already used for different input", false)
-		case errors.Is(err, monitoring.ErrStoragePressure):
-			writeFleetError(w, http.StatusServiceUnavailable, "storage_pressure", "job storage is full", true)
+		case errors.Is(err, monitoring.ErrJobLimit):
+			writeFleetError(w, http.StatusServiceUnavailable, "job_limit_reached", monitoring.ErrJobLimit.Error(), true)
 		default:
 			writeFleetError(w, http.StatusServiceUnavailable, "job_storage_unavailable", "could not create enrollment job", true)
 		}
@@ -325,7 +325,7 @@ func (s *EnrollmentService) unusedIdentity(ctx context.Context, serverID contrac
 	if err != nil || !found || server.LastHeartbeat != nil || (server.ConnectionState != "never-connected" && server.ConnectionState != "revoked") {
 		return false
 	}
-	jobs, err := s.Store.ListJobsByKind(ctx, sshInstallJobKind)
+	jobs, err := s.Store.ListActiveJobsByKind(ctx, sshInstallJobKind)
 	if err != nil {
 		return false
 	}

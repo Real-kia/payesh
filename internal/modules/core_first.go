@@ -173,7 +173,7 @@ func (s *Service) waitForCore(ctx context.Context, serverID contracts.ServerID, 
 // with a new idempotency key starts over safely: a node already on the
 // required core skips the update.
 func (s *Service) RecoverCoreFirstJobs(ctx context.Context) error {
-	jobs, err := s.Store.ListJobsByKind(ctx, CoreFirstJobKind)
+	jobs, err := s.Store.ListActiveJobsByKind(ctx, CoreFirstJobKind)
 	if err != nil {
 		return err
 	}

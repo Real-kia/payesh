@@ -26,7 +26,20 @@ var (
 	ErrActionJobNotFound      = errors.New("action_job_not_found")
 )
 
+// MaxDurableJobs bounds jobs that have not finished. Finished jobs do not count:
+// they are history, and Prune removes them after JobHistoryAge.
 const MaxDurableJobs = 10000
+
+// JobHistoryAge is how long a finished job stays readable and replayable.
+const JobHistoryAge = 48 * time.Hour
+
+// ErrJobLimit means too many unfinished jobs exist. It is separate from
+// ErrStoragePressure because freeing disk space does not help.
+var ErrJobLimit = errors.New("too many unfinished jobs; wait for some to finish or cancel them")
+
+// finishedJobStates are safe to forget. recovery-required is excluded because
+// it still needs an operator.
+const finishedJobStates = `('succeeded','failed','cancelled','skipped')`
 
 // CreateJob durably creates a bounded job. A retry with the same operation
 // identity returns the original row; reuse for different input fails closed.
@@ -99,11 +112,11 @@ func createJobTx(ctx context.Context, tx *sql.Tx, job contracts.Job, requestHash
 		}
 	}
 	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs`).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE state NOT IN `+finishedJobStates).Scan(&count); err != nil {
 		return contracts.Job{}, false, err
 	}
 	if count >= MaxDurableJobs {
-		return contracts.Job{}, false, ErrStoragePressure
+		return contracts.Job{}, false, ErrJobLimit
 	}
 	errorJSON, err := marshalJobError(job.Error)
 	if err != nil {
@@ -142,6 +155,58 @@ func (s *Store) ListJobsByKind(ctx context.Context, kind string) ([]contracts.Jo
 		return nil, errors.New("invalid job kind")
 	}
 	return s.queryJobs(ctx, jobSelect+` WHERE kind=? ORDER BY created_at,id LIMIT ?`, kind, MaxDurableJobs)
+}
+
+// ListActiveJobsByKind returns the jobs of one kind that a worker can still
+// advance. Workers use it instead of ListJobsByKind so finished history can
+// never push newer work past the row limit.
+func (s *Store) ListActiveJobsByKind(ctx context.Context, kind string) ([]contracts.Job, error) {
+	if !validJobText(kind) {
+		return nil, errors.New("invalid job kind")
+	}
+	return s.queryJobs(ctx, jobSelect+` WHERE kind=? AND state IN ('queued','running','paused','cancelling') ORDER BY created_at,id LIMIT ?`, kind, MaxDurableJobs)
+}
+
+// pruneFinishedJobs removes jobs that finished more than JobHistoryAge ago and
+// whose authorization window has closed, so an idempotent retry cannot repeat
+// one. An update rollout is removed only when the parent and every target
+// qualify; its targets and their node actions follow the parent.
+func (s *Store) pruneFinishedJobs(ctx context.Context, now time.Time) (int64, error) {
+	cutoff := FormatPersistedTime(now.Add(-JobHistoryAge))
+	stamp := FormatPersistedTime(now)
+	const old = `(state IN ` + finishedJobStates + ` AND updated_at<? AND expires_at<?)`
+	// Nodes are never handed an expired action, so one left unfinished is dead.
+	const oldAction = `(` + old + ` OR (state IN ('queued','running','cancelling') AND expires_at<?))`
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var removed int64
+	for _, step := range []struct {
+		query string
+		args  []any
+	}{
+		{`DELETE FROM jobs WHERE kind NOT IN ('action','module-action','update','update-node','core-update-action') AND ` + old, []any{cutoff, stamp}},
+		{`DELETE FROM jobs WHERE kind='action' AND ` + oldAction, []any{cutoff, stamp, cutoff}},
+		{`DELETE FROM jobs WHERE kind='update' AND ` + old + ` AND id NOT IN (
+			SELECT COALESCE(json_extract(action_json,'$.arguments.parent_job_id'),'') FROM jobs WHERE kind='update-node' AND NOT ` + old + `)`, []any{cutoff, stamp, cutoff, stamp}},
+		{`DELETE FROM jobs WHERE kind='update-node' AND ` + old + ` AND NOT EXISTS (
+			SELECT 1 FROM jobs parent WHERE parent.id=json_extract(jobs.action_json,'$.arguments.parent_job_id'))`, []any{cutoff, stamp}},
+		{`DELETE FROM jobs WHERE kind='core-update-action' AND ` + oldAction + ` AND NOT EXISTS (
+			SELECT 1 FROM jobs child WHERE child.id=json_extract(jobs.action_json,'$.arguments.job_id'))`, []any{cutoff, stamp, cutoff}},
+	} {
+		result, err := tx.ExecContext(ctx, step.query, step.args...)
+		if err != nil {
+			return 0, fmt.Errorf("prune finished jobs: %w", err)
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		removed += count
+	}
+	return removed, tx.Commit()
 }
 
 // ListUpdateTargets loads only a rollout's children in durable execution order.
@@ -580,7 +645,7 @@ func (s *Store) LeaseNextActionJob(ctx context.Context, serverID contracts.Serve
 	// Every connected node polls here. Almost always nothing is waiting, so
 	// answer that from the read pool instead of taking the write lock. The
 	// check is a superset of the claim query below. One EXISTS per state lets
-	// each seek jobs_target_state on both columns; finished jobs are kept, so
+	// each seek jobs_target_state on both columns; finished jobs are kept for days, so
 	// matching the server alone would walk all of its history.
 	var candidate int
 	if err := s.readDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE target_server_id=? AND state=? AND kind<>'update-node' AND action_json IS NOT NULL AND expires_at>? AND cancel_requested=0)
@@ -778,7 +843,7 @@ func newLeaseToken() (string, error) {
 // ExpireStaleEnrollmentJobs fails enrollment jobs whose authorization window
 // has passed without a node completing it, so they stop showing as pending.
 func (s *Store) ExpireStaleEnrollmentJobs(ctx context.Context, now time.Time) (int, error) {
-	jobs, err := s.ListJobsByKind(ctx, "enrollment")
+	jobs, err := s.ListActiveJobsByKind(ctx, "enrollment")
 	if err != nil {
 		return 0, err
 	}

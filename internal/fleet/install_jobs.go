@@ -575,7 +575,7 @@ func (s *InstallService) ProcessPending(ctx context.Context) error {
 	if s == nil || s.Store == nil {
 		return errors.New("install service store is required")
 	}
-	jobs, err := s.Store.ListJobsByKind(ctx, sshInstallJobKind)
+	jobs, err := s.Store.ListActiveJobsByKind(ctx, sshInstallJobKind)
 	if err != nil {
 		return err
 	}
@@ -667,6 +667,8 @@ func (s *InstallService) writeEnqueueError(w http.ResponseWriter, err error) {
 		writeFleetError(w, http.StatusServiceUnavailable, "credential_handoff_full", "too many pending SSH installations", true)
 	case errors.Is(err, monitoring.ErrJobIdempotencyConflict):
 		writeFleetError(w, http.StatusConflict, "idempotency_conflict", "idempotency key was already used for different input", false)
+	case errors.Is(err, monitoring.ErrJobLimit):
+		writeFleetError(w, http.StatusServiceUnavailable, "job_limit_reached", monitoring.ErrJobLimit.Error(), true)
 	case strings.Contains(err.Error(), "not found"):
 		writeFleetError(w, http.StatusNotFound, "not_found", "installation target not found", false)
 	case strings.Contains(err.Error(), "storage"):

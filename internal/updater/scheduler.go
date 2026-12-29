@@ -122,7 +122,7 @@ func (s *Scheduler) ProcessPending(ctx context.Context) error {
 	if s == nil || s.Store == nil {
 		return errors.New("updater: scheduler store is required")
 	}
-	jobs, err := s.Store.ListJobsByKind(ctx, UpdateJobKind)
+	jobs, err := s.Store.ListActiveJobsByKind(ctx, UpdateJobKind)
 	if err != nil {
 		return err
 	}

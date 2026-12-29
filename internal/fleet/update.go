@@ -432,8 +432,8 @@ func (s *UpdateService) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, monitoring.ErrJobIdempotencyConflict):
 			writeFleetError(w, http.StatusConflict, "idempotency_conflict", "idempotency key was already used for different input", false)
-		case errors.Is(err, monitoring.ErrStoragePressure):
-			writeFleetError(w, http.StatusServiceUnavailable, "storage_pressure", "job storage is full", true)
+		case errors.Is(err, monitoring.ErrJobLimit):
+			writeFleetError(w, http.StatusServiceUnavailable, "job_limit_reached", monitoring.ErrJobLimit.Error(), true)
 		case strings.HasPrefix(err.Error(), "updater: invalid update plan"):
 			writeFleetError(w, http.StatusBadRequest, "invalid_request", "update plan is invalid or expired", false)
 		default:
